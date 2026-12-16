@@ -1,0 +1,301 @@
+import { Hono, type Context } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import {
+  createSession,
+  currentUser,
+  destroySession,
+  hashPassword,
+  randomToken,
+  verifyPassword,
+  type SessionUser,
+} from "./auth";
+import { ensureSchema } from "./schema";
+
+type AppEnv = { Bindings: Env; Variables: { user: SessionUser } };
+type Ctx = Context<AppEnv>;
+
+const TCGDEX = "https://api.tcgdex.net/v2/en";
+const MAX_DEX = 1025;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const app = new Hono<AppEnv>().basePath("/api");
+
+app.use(async (c, next) => {
+  await ensureSchema(c.env.DB);
+  await next();
+});
+
+app.onError((err, c) => {
+  console.error(JSON.stringify({ msg: "unhandled", path: c.req.path, error: String(err) }));
+  return c.json({ error: "Something went wrong on our side. Try again in a moment." }, 500);
+});
+
+const googleEnabled = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+
+/* ---------------------------------------------------------------- auth -- */
+
+app.get("/auth/me", async (c) => {
+  const user = await currentUser(c);
+  return c.json({ user, providers: { google: googleEnabled(c.env) } });
+});
+
+app.post("/auth/register", async (c) => {
+  const body = await c.req.json<{ email?: string; password?: string; name?: string }>().catch(() => ({}));
+  const email = String((body as { email?: string }).email ?? "").trim().toLowerCase();
+  const password = String((body as { password?: string }).password ?? "");
+  const name = String((body as { name?: string }).name ?? "").trim().slice(0, 60) || null;
+  if (!EMAIL_RE.test(email)) return c.json({ error: "Enter a valid email address." }, 400);
+  if (password.length < 8) return c.json({ error: "Use a password with at least 8 characters." }, 400);
+
+  const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+  if (existing) return c.json({ error: "That email already has an album. Log in instead." }, 409);
+
+  const id = crypto.randomUUID();
+  await c.env.DB.prepare(
+    "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(id, email, name, await hashPassword(password), Date.now())
+    .run();
+  await createSession(c, id);
+  return c.json({ user: { id, email, name } });
+});
+
+app.post("/auth/login", async (c) => {
+  const body = await c.req.json<{ email?: string; password?: string }>().catch(() => ({}));
+  const email = String((body as { email?: string }).email ?? "").trim().toLowerCase();
+  const password = String((body as { password?: string }).password ?? "");
+  const row = await c.env.DB.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?")
+    .bind(email)
+    .first<SessionUser & { password_hash: string | null }>();
+  if (!row?.password_hash || !(await verifyPassword(password, row.password_hash))) {
+    return c.json(
+      {
+        error: row && !row.password_hash
+          ? "This account uses Google sign-in. Continue with Google."
+          : "Email or password is incorrect.",
+      },
+      401,
+    );
+  }
+  await createSession(c, row.id);
+  return c.json({ user: { id: row.id, email: row.email, name: row.name } });
+});
+
+app.post("/auth/logout", async (c) => {
+  await destroySession(c);
+  return c.json({ ok: true });
+});
+
+/* -------------------------------------------------------- google oauth -- */
+
+const redirectUri = (c: Ctx) => new URL("/api/auth/google/callback", c.req.url).toString();
+
+app.get("/auth/google", (c) => {
+  if (!googleEnabled(c.env)) return c.redirect("/?error=google_unavailable");
+  const state = randomToken(16);
+  setCookie(c, "oauth_state", state, {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === "https:",
+    sameSite: "Lax",
+    path: "/api/auth/google",
+    maxAge: 600,
+  });
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.search = new URLSearchParams({
+    client_id: c.env.GOOGLE_CLIENT_ID!,
+    redirect_uri: redirectUri(c),
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    prompt: "select_account",
+  }).toString();
+  return c.redirect(url.toString());
+});
+
+app.get("/auth/google/callback", async (c) => {
+  const { code, state } = c.req.query();
+  const expected = getCookie(c, "oauth_state");
+  deleteCookie(c, "oauth_state", { path: "/api/auth/google" });
+  if (!googleEnabled(c.env) || !code || !state || state !== expected) {
+    return c.redirect("/?error=google_failed");
+  }
+
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: c.env.GOOGLE_CLIENT_ID!,
+      client_secret: c.env.GOOGLE_CLIENT_SECRET!,
+      redirect_uri: redirectUri(c),
+      grant_type: "authorization_code",
+    }),
+  });
+  if (!tokenRes.ok) return c.redirect("/?error=google_failed");
+  const { access_token } = await tokenRes.json<{ access_token: string }>();
+
+  const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    headers: { authorization: `Bearer ${access_token}` },
+  });
+  if (!infoRes.ok) return c.redirect("/?error=google_failed");
+  const info = await infoRes.json<{ sub: string; email: string; email_verified: boolean; name?: string }>();
+  if (!info.email_verified) return c.redirect("/?error=google_unverified");
+
+  const db = c.env.DB;
+  const email = info.email.toLowerCase();
+  let user = await db.prepare("SELECT id FROM users WHERE google_sub = ?").bind(info.sub).first<{ id: string }>();
+  if (!user) {
+    // Link to an existing email/password account with the same verified email.
+    user = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
+    if (user) {
+      await db.prepare("UPDATE users SET google_sub = ? WHERE id = ?").bind(info.sub, user.id).run();
+    } else {
+      user = { id: crypto.randomUUID() };
+      await db
+        .prepare("INSERT INTO users (id, email, name, google_sub, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(user.id, email, info.name ?? null, info.sub, Date.now())
+        .run();
+    }
+  }
+  await createSession(c, user.id);
+  return c.redirect("/");
+});
+
+/* ---------------------------------------------------------- card data -- */
+
+type TcgCard = { id: string; localId: string; name: string; image?: string };
+type TcgSet = { id: string; name: string };
+
+async function cachedJson<T>(c: Ctx, url: string, ttl: number): Promise<T> {
+  const cache = caches.default;
+  const key = new Request(url);
+  const hit = await cache.match(key);
+  if (hit) return hit.json<T>();
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`TCGdex ${res.status} for ${url}`);
+  const data = await res.json<T>();
+  c.executionCtx.waitUntil(
+    cache.put(key, new Response(JSON.stringify(data), {
+      headers: { "content-type": "application/json", "cache-control": `public, max-age=${ttl}` },
+    })),
+  );
+  return data;
+}
+
+// All cards that feature a given National Pokédex number, newest set first.
+app.get("/cards/:dex", async (c) => {
+  const dex = Number(c.req.param("dex"));
+  if (!Number.isInteger(dex) || dex < 1 || dex > MAX_DEX) return c.json({ error: "Unknown Pokédex number." }, 400);
+
+  const [cards, sets] = await Promise.all([
+    cachedJson<TcgCard[]>(c, `${TCGDEX}/cards?dexId=eq:${dex}`, 86400),
+    cachedJson<TcgSet[]>(c, `${TCGDEX}/sets`, 86400),
+  ]);
+  const setOrder = new Map(sets.map((s, i) => [s.id, i]));
+  const setName = new Map(sets.map((s) => [s.id, s.name]));
+  const setOf = (id: string) => id.slice(0, id.lastIndexOf("-"));
+
+  const result = cards
+    // Physical cards only: skip entries without art and the digital-only TCG Pocket sets.
+    .filter((card) => card.image && !card.image.includes("/tcgp/"))
+    .map((card) => ({
+      id: card.id,
+      name: card.name,
+      number: card.localId,
+      image: card.image!,
+      setName: setName.get(setOf(card.id)) ?? null,
+      order: setOrder.get(setOf(card.id)) ?? -1,
+    }))
+    .sort((a, b) => b.order - a.order)
+    .map(({ order: _order, ...rest }) => rest);
+
+  c.header("cache-control", "public, max-age=3600");
+  return c.json(result);
+});
+
+/* --------------------------------------------------------- collection -- */
+
+const requireUser = async (c: Ctx, next: () => Promise<void>) => {
+  const user = await currentUser(c);
+  if (!user) return c.json({ error: "Log in to manage your album." }, 401);
+  c.set("user", user);
+  await next();
+};
+app.use("/collection", requireUser);
+app.use("/collection/*", requireUser);
+
+app.get("/collection", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT dex_id AS dexId, card_id AS cardId, card_name AS name, image, set_name AS setName,
+            featured, added_at AS addedAt
+     FROM owned_cards WHERE user_id = ? ORDER BY dex_id, added_at`,
+  )
+    .bind(c.var.user.id)
+    .all();
+  return c.json({ cards: results.map((r) => ({ ...r, featured: Boolean(r.featured) })) });
+});
+
+app.post("/collection", async (c) => {
+  const b = await c.req
+    .json<{ dexId: number; cardId: string; name: string; image: string; setName?: string | null }>()
+    .catch(() => null);
+  if (
+    !b ||
+    !Number.isInteger(b.dexId) || b.dexId < 1 || b.dexId > MAX_DEX ||
+    typeof b.cardId !== "string" || !/^[\w.-]{1,64}$/.test(b.cardId) ||
+    typeof b.name !== "string" ||
+    typeof b.image !== "string" || !b.image.startsWith("https://assets.tcgdex.net/")
+  ) {
+    return c.json({ error: "That card could not be added." }, 400);
+  }
+  const db = c.env.DB;
+  const uid = c.var.user.id;
+  const hasFeatured = await db
+    .prepare("SELECT 1 FROM owned_cards WHERE user_id = ? AND dex_id = ? AND featured = 1")
+    .bind(uid, b.dexId)
+    .first();
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO owned_cards (user_id, dex_id, card_id, card_name, image, set_name, featured, added_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(uid, b.dexId, b.cardId, b.name.slice(0, 80), b.image, b.setName?.slice(0, 80) ?? null, hasFeatured ? 0 : 1, Date.now())
+    .run();
+  return c.json({ ok: true });
+});
+
+app.delete("/collection/:dex/:cardId", async (c) => {
+  const dex = Number(c.req.param("dex"));
+  const cardId = c.req.param("cardId");
+  const db = c.env.DB;
+  const uid = c.var.user.id;
+  await db.prepare("DELETE FROM owned_cards WHERE user_id = ? AND dex_id = ? AND card_id = ?").bind(uid, dex, cardId).run();
+  // Keep one card featured as the sticker if any remain.
+  await db
+    .prepare(
+      `UPDATE owned_cards SET featured = 1
+       WHERE user_id = ?1 AND dex_id = ?2
+         AND NOT EXISTS (SELECT 1 FROM owned_cards WHERE user_id = ?1 AND dex_id = ?2 AND featured = 1)
+         AND card_id = (SELECT card_id FROM owned_cards WHERE user_id = ?1 AND dex_id = ?2 ORDER BY added_at LIMIT 1)`,
+    )
+    .bind(uid, dex)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.put("/collection/:dex/featured", async (c) => {
+  const dex = Number(c.req.param("dex"));
+  const b = await c.req.json<{ cardId: string }>().catch(() => null);
+  if (!b?.cardId) return c.json({ error: "Choose a card." }, 400);
+  const db = c.env.DB;
+  const uid = c.var.user.id;
+  await db.batch([
+    db.prepare("UPDATE owned_cards SET featured = 0 WHERE user_id = ? AND dex_id = ?").bind(uid, dex),
+    db.prepare("UPDATE owned_cards SET featured = 1 WHERE user_id = ? AND dex_id = ? AND card_id = ?").bind(uid, dex, b.cardId),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.all("*", (c) => c.json({ error: "Not found" }, 404));
+
+export default app satisfies ExportedHandler<Env>;

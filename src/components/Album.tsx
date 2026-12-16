@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type OwnedCard, type User } from "../api";
+import { REGIONS, SPECIES, matchSpecies, pad, type Species } from "../species";
+import Slot from "./Slot";
+import CardSheet from "./CardSheet";
+
+type Filter = "all" | "have" | "need";
+
+export default function Album({ user, onLogout }: { user: User; onLogout: () => void }) {
+  const [owned, setOwned] = useState<Map<number, OwnedCard[]>>(new Map());
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [gen, setGen] = useState(1);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [open, setOpen] = useState<Species | null>(null);
+  const [justStuck, setJustStuck] = useState<number | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const { cards } = await api.collection();
+      const m = new Map<number, OwnedCard[]>();
+      for (const c of cards) m.set(c.dexId, [...(m.get(c.dexId) ?? []), c]);
+      setOwned(m);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError((e as Error).message);
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // "/" focuses search on desktop.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
+
+  const searching = query.trim().length > 0;
+  const has = (s: Species) => owned.has(s.dex);
+
+  const visible = useMemo(() => {
+    const base = searching ? SPECIES.filter(matchSpecies(query)) : SPECIES.filter((s) => s.gen === gen);
+    if (filter === "have") return base.filter((s) => owned.has(s.dex));
+    if (filter === "need") return base.filter((s) => !owned.has(s.dex));
+    return base;
+  }, [searching, query, gen, filter, owned]);
+
+  const total = SPECIES.length;
+  const collected = owned.size;
+  const region = REGIONS.find((r) => r.gen === gen)!;
+  const regionSpecies = SPECIES.filter((s) => s.gen === gen);
+  const regionHave = regionSpecies.filter(has).length;
+
+  const searchMatches = searching ? SPECIES.filter(matchSpecies(query)) : [];
+  const exact = searchMatches.length === 1 ? searchMatches[0] : null;
+
+  return (
+    <div className="album">
+      <header className="binding">
+        <div className="binding-inner">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            <span className="brand-name">Pokédex Album</span>
+          </div>
+          <div className="tally" aria-label={`${collected} of ${total} Pokémon collected`}>
+            <span className="tally-num">{collected}</span>
+            <span className="tally-of">/ {total}</span>
+            <span className="tally-bar" aria-hidden="true">
+              <span style={{ width: `${(collected / total) * 100}%` }} />
+            </span>
+          </div>
+          <details className="account">
+            <summary aria-label="Account">{(user.name ?? user.email).slice(0, 1).toUpperCase()}</summary>
+            <div className="account-menu">
+              <p>{user.name ?? user.email}</p>
+              {user.name && <p className="muted">{user.email}</p>}
+              <button className="btn btn-ghost" onClick={onLogout}>
+                Log out
+              </button>
+            </div>
+          </details>
+        </div>
+      </header>
+
+      <div className="toolbar">
+        <div className="toolbar-inner">
+          <label className="search">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2.2" />
+              <path d="m20 20-4-4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+            <span className="sr-only">Search by name or number</span>
+            <input
+              ref={searchRef}
+              type="search"
+              inputMode="search"
+              placeholder="Search name or number"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              autoComplete="off"
+              enterKeyHint="search"
+            />
+          </label>
+          <div className="filter" role="radiogroup" aria-label="Show">
+            {(["all", "have", "need"] as Filter[]).map((f) => (
+              <button
+                key={f}
+                role="radio"
+                aria-checked={filter === f}
+                className={filter === f ? "on" : ""}
+                onClick={() => setFilter(f)}
+              >
+                {f === "all" ? "All" : f === "have" ? "Have" : "Missing"}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!searching && (
+          <nav className="regions" aria-label="Album pages">
+            {REGIONS.map((r) => (
+              <button
+                key={r.gen}
+                className={r.gen === gen ? "on" : ""}
+                aria-current={r.gen === gen ? "page" : undefined}
+                onClick={() => {
+                  setGen(r.gen);
+                  scrollTo({ top: 0 });
+                }}
+              >
+                {r.name}
+              </button>
+            ))}
+          </nav>
+        )}
+      </div>
+
+      <main className="page">
+        {searching ? (
+          <div className="page-head" aria-live="polite">
+            {exact ? (
+              <h2>
+                #{pad(exact.dex)} {exact.name}{" "}
+                <span className={has(exact) ? "verdict have" : "verdict need"}>
+                  {has(exact) ? "In your album" : "Not yet"}
+                </span>
+              </h2>
+            ) : (
+              <h2>
+                {searchMatches.length === 0
+                  ? `No Pokémon matches “${query.trim()}”`
+                  : `${searchMatches.length} matches, ${searchMatches.filter(has).length} in your album`}
+              </h2>
+            )}
+          </div>
+        ) : (
+          <div className="page-head">
+            <h2>{region.name}</h2>
+            <p>
+              #{pad(regionSpecies[0].dex)} to #{pad(regionSpecies.at(-1)!.dex)}
+              <span className="page-count">
+                {regionHave} of {regionSpecies.length} stuck
+              </span>
+            </p>
+          </div>
+        )}
+
+        {loadError && (
+          <p className="form-error" role="alert">
+            Your album didn't load: {loadError}{" "}
+            <button className="link" onClick={() => void refresh()}>
+              Try again
+            </button>
+          </p>
+        )}
+
+        {loaded && visible.length === 0 && !searching && (
+          <p className="empty">
+            {filter === "have"
+              ? `Nothing stuck from ${region.name} yet. Tap any slot to add a card.`
+              : `Every ${region.name} slot is filled.`}
+          </p>
+        )}
+
+        <ol className="grid">
+          {visible.map((s) => (
+            <Slot
+              key={s.dex}
+              species={s}
+              cards={owned.get(s.dex)}
+              fresh={justStuck === s.dex}
+              onOpen={setOpen}
+            />
+          ))}
+        </ol>
+      </main>
+
+      {open && (
+        <CardSheet
+          species={open}
+          owned={owned.get(open.dex) ?? []}
+          onClose={() => setOpen(null)}
+          onChange={async (stuckNew) => {
+            await refresh();
+            if (stuckNew) setJustStuck(open.dex);
+          }}
+        />
+      )}
+    </div>
+  );
+}
