@@ -6,11 +6,10 @@ export default defineConfig({
     name: "pokedex-album",
     compatibilityDate: "2026-12-08",
     entrypoint,
+    // Optional secrets GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET enable Google sign-in;
+    // they are typed in worker/env.d.ts and set with `cf workers secrets update`.
     env: {
       DB: bindings.d1({ name: "pokedex-album-db" }),
-      // Optional: set both to enable "Continue with Google".
-      GOOGLE_CLIENT_ID: bindings.secret(),
-      GOOGLE_CLIENT_SECRET: bindings.secret(),
     },
     assets: {
       notFoundHandling: "single-page-application",
