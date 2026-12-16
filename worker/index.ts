@@ -138,7 +138,8 @@ app.get("/auth/google/callback", async (c) => {
   const { code, state } = c.req.query();
   const expected = getCookie(c, "oauth_state");
   deleteCookie(c, "oauth_state", { path: "/api/auth/google" });
-  if (!googleEnabled(c.env) || !code || !state || state !== expected) {
+  if (!googleEnabled(c.env)) return c.redirect("/?error=google_unavailable");
+  if (!code || !state || state !== expected) {
     return c.redirect("/?error=google_failed");
   }
 
