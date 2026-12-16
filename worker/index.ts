@@ -10,6 +10,7 @@ import {
   type SessionUser,
 } from "./auth";
 import { ensureSchema } from "./schema";
+import { LIMITS, clear, prune, record, retryAfter, tooMany } from "./ratelimit";
 
 type AppEnv = { Bindings: Env; Variables: { user: SessionUser } };
 type Ctx = Context<AppEnv>;
@@ -30,6 +31,13 @@ app.onError((err, c) => {
   return c.json({ error: "Something went wrong on our side. Try again in a moment." }, 500);
 });
 
+const clientIp = (c: Ctx) => c.req.header("cf-connecting-ip") ?? "local";
+
+function limited(c: Ctx, seconds: number) {
+  c.header("retry-after", String(seconds));
+  return c.json({ error: tooMany(seconds) }, 429);
+}
+
 const googleEnabled = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
 /* ---------------------------------------------------------------- auth -- */
@@ -46,6 +54,11 @@ app.post("/auth/register", async (c) => {
   const name = String((body as { name?: string }).name ?? "").trim().slice(0, 60) || null;
   if (!EMAIL_RE.test(email)) return c.json({ error: "Enter a valid email address." }, 400);
   if (password.length < 8) return c.json({ error: "Use a password with at least 8 characters." }, 400);
+
+  const ipLimit = LIMITS.registerIp(clientIp(c));
+  const wait = await retryAfter(c.env.DB, [ipLimit]);
+  if (wait) return limited(c, wait);
+  await record(c.env.DB, [ipLimit.key]);
 
   const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
   if (existing) return c.json({ error: "That email already has an album. Log in instead." }, 409);
@@ -64,10 +77,18 @@ app.post("/auth/login", async (c) => {
   const body = await c.req.json<{ email?: string; password?: string }>().catch(() => ({}));
   const email = String((body as { email?: string }).email ?? "").trim().toLowerCase();
   const password = String((body as { password?: string }).password ?? "");
+
+  const emailLimit = LIMITS.loginEmail(email);
+  const ipLimit = LIMITS.loginIp(clientIp(c));
+  const wait = await retryAfter(c.env.DB, [emailLimit, ipLimit]);
+  if (wait) return limited(c, wait);
+
   const row = await c.env.DB.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?")
     .bind(email)
     .first<SessionUser & { password_hash: string | null }>();
   if (!row?.password_hash || !(await verifyPassword(password, row.password_hash))) {
+    await record(c.env.DB, [emailLimit.key, ipLimit.key]);
+    c.executionCtx.waitUntil(prune(c.env.DB));
     return c.json(
       {
         error: row && !row.password_hash
@@ -77,6 +98,7 @@ app.post("/auth/login", async (c) => {
       401,
     );
   }
+  await clear(c.env.DB, emailLimit.key);
   await createSession(c, row.id);
   return c.json({ user: { id: row.id, email: row.email, name: row.name } });
 });

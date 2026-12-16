@@ -27,6 +27,12 @@ export const SCHEMA = [
     added_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, dex_id, card_id)
   )`,
+  // Failed logins and sign-ups, keyed like "login-email:a@b.c" or "login-ip:1.2.3.4".
+  `CREATE TABLE IF NOT EXISTS auth_attempts (
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS auth_attempts_key_at ON auth_attempts(key, at)`,
 ];
 
 let ready: Promise<void> | null = null;
