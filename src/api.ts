@@ -1,5 +1,10 @@
 export type User = { id: string; email: string; name: string | null };
 
+/** Number of copies per version id; "" is a copy whose version was never chosen. */
+export type Copies = Record<string, number>;
+
+export type PricedVariant = { id: string; label: string; eur: number | null };
+
 export type OwnedCard = {
   dexId: number;
   cardId: string;
@@ -7,6 +12,7 @@ export type OwnedCard = {
   image: string;
   setName: string | null;
   featured: boolean;
+  copies: Copies;
   addedAt: number;
 };
 
@@ -43,6 +49,10 @@ export const api = {
     request("/collection", post({ dexId, cardId: card.id, name: card.name, image: card.image, setName: card.setName })),
   removeCard: (dexId: number, cardId: string) =>
     request(`/collection/${dexId}/${encodeURIComponent(cardId)}`, { method: "DELETE" }),
+  setCopies: (dexId: number, cardId: string, copies: Copies) =>
+    request(`/collection/${dexId}/${encodeURIComponent(cardId)}/copies`, { method: "PUT", body: JSON.stringify({ copies }) }),
+  prices: (ids: string[]) =>
+    request<{ prices: Record<string, PricedVariant[] | null>; pending: string[] }>("/prices", post({ ids })),
   feature: (dexId: number, cardId: string) =>
     request(`/collection/${dexId}/featured`, { method: "PUT", body: JSON.stringify({ cardId }) }),
 };

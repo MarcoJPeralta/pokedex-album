@@ -1,22 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, cardImg, type OwnedCard, type TcgCard } from "../api";
+import { api, cardImg, type Copies, type OwnedCard, type TcgCard } from "../api";
+import { countCopies, formatEur, resolveCopies, worth, type Prices } from "../prices";
 import { pad, type Species } from "../species";
 
 type Props = {
   species: Species;
   owned: OwnedCard[];
+  prices: Prices;
+  loadPrices: (ids: string[], live?: () => boolean) => Promise<void>;
   onClose: () => void;
   onChange: (stuckNew: boolean) => Promise<void>;
 };
 
-export default function CardSheet({ species, owned, onClose, onChange }: Props) {
+export default function CardSheet({ species, owned, prices, loadPrices, onClose, onChange }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [cards, setCards] = useState<TcgCard[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
 
-  const ownedIds = useMemo(() => new Set(owned.map((c) => c.cardId)), [owned]);
+  const ownedById = useMemo(() => new Map(owned.map((c) => [c.cardId, c])), [owned]);
   const featured = owned.find((c) => c.featured)?.cardId;
 
   useEffect(() => {
@@ -29,12 +32,16 @@ export default function CardSheet({ species, owned, onClose, onChange }: Props) 
     let live = true;
     api
       .cards(species.dex)
-      .then((c) => live && setCards(c))
+      .then((c) => {
+        if (!live) return;
+        setCards(c);
+        void loadPrices(c.map((card) => card.id), () => live);
+      })
       .catch((e) => live && setError((e as Error).message));
     return () => {
       live = false;
     };
-  }, [species.dex]);
+  }, [species.dex, loadPrices]);
 
   // Owned cards first, then newest sets.
   const shown = useMemo(() => {
@@ -43,17 +50,30 @@ export default function CardSheet({ species, owned, onClose, onChange }: Props) 
     const list = f
       ? cards.filter((c) => `${c.name} ${c.setName ?? ""} ${c.number}`.toLowerCase().includes(f))
       : cards;
-    return [...list].sort((a, b) => Number(ownedIds.has(b.id)) - Number(ownedIds.has(a.id)));
-  }, [cards, filter, ownedIds]);
+    return [...list].sort((a, b) => Number(ownedById.has(b.id)) - Number(ownedById.has(a.id)));
+  }, [cards, filter, ownedById]);
 
-  async function toggle(card: TcgCard) {
+  async function add(card: TcgCard) {
     setBusy(card.id);
     setError(null);
     const wasEmpty = owned.length === 0;
     try {
-      if (ownedIds.has(card.id)) await api.removeCard(species.dex, card.id);
-      else await api.addCard(species.dex, card);
-      await onChange(wasEmpty && !ownedIds.has(card.id));
+      await api.addCard(species.dex, card);
+      await onChange(wasEmpty);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changeCopies(card: TcgCard, copies: Copies) {
+    setBusy(card.id);
+    setError(null);
+    try {
+      if (countCopies(copies) === 0) await api.removeCard(species.dex, card.id);
+      else await api.setCopies(species.dex, card.id, copies);
+      await onChange(false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -73,10 +93,11 @@ export default function CardSheet({ species, owned, onClose, onChange }: Props) 
     }
   }
 
+  const mineTotal = worth(owned, prices);
   const status =
     owned.length === 0
       ? "Not in your album yet. Tap a card you own to stick it in."
-      : `In your album with ${owned.length} ${owned.length === 1 ? "card" : "cards"}.`;
+      : `${mineTotal.copies} ${mineTotal.copies === 1 ? "card" : "cards"} in your album${mineTotal.value > 0 ? `, worth ${formatEur(mineTotal.value)}` : ""}.`;
 
   return (
     <dialog
@@ -124,17 +145,32 @@ export default function CardSheet({ species, owned, onClose, onChange }: Props) 
           <p className="empty">No {species.name} cards have been printed in English yet.</p>
         )}
 
+        {cards && cards.length > 0 && (
+          <p className="price-note">
+            Prices are Cardmarket's 30-day average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
+            converted to euros.
+          </p>
+        )}
+
         <ul className="card-grid">
           {shown.map((card) => {
-            const mine = ownedIds.has(card.id);
+            const ownedCard = ownedById.get(card.id);
+            const mine = Boolean(ownedCard);
+            const variants = prices.get(card.id);
+            const copies = ownedCard ? resolveCopies(ownedCard.copies, variants) : {};
+            const others = variants?.filter((v) => !copies[v.id]) ?? [];
+            const main = variants?.[0]?.eur;
             return (
               <li key={card.id} className={mine ? "tcg mine" : "tcg"}>
                 <button
                   className="tcg-btn"
-                  onClick={() => void toggle(card)}
+                  onClick={() => {
+                    if (!mine) return void add(card);
+                    const id = variants?.[0]?.id ?? "";
+                    void changeCopies(card, { ...copies, [id]: (copies[id] ?? 0) + 1 });
+                  }}
                   disabled={busy === card.id}
-                  aria-pressed={mine}
-                  aria-label={`${card.name}, ${card.setName ?? "unknown set"} ${card.number}${mine ? ", owned" : ""}`}
+                  aria-label={`${mine ? "Add another copy of" : "Add"} ${card.name}, ${card.setName ?? "unknown set"} ${card.number}`}
                 >
                   <img src={cardImg(card.image)} alt="" loading="lazy" decoding="async" />
                   {mine && (
@@ -149,6 +185,62 @@ export default function CardSheet({ species, owned, onClose, onChange }: Props) 
                   <span className="tcg-set">{card.setName ?? "Unknown set"}</span>
                   <span className="tcg-no">{card.number}</span>
                 </div>
+                {!mine && (
+                  <span className="tcg-price">
+                    {main != null ? formatEur(main) : variants === undefined ? "…" : "No price"}
+                  </span>
+                )}
+                {mine && (
+                  <ul className="copies">
+                    {Object.entries(copies).map(([id, n]) => {
+                      const v = variants?.find((x) => x.id === id);
+                      const label = v?.label ?? "Copies";
+                      return (
+                        <li key={id}>
+                          <span className="copies-label">{label}</span>
+                          <span className="tcg-price">
+                            {v?.eur != null ? formatEur(v.eur) : variants === undefined ? "…" : "No price"}
+                          </span>
+                          <span className="stepper">
+                            <button
+                              onClick={() => void changeCopies(card, { ...copies, [id]: n - 1 })}
+                              disabled={busy === card.id}
+                              aria-label={`Remove one: ${label}`}
+                            >
+                              −
+                            </button>
+                            <span aria-label={`${n} owned`}>{n}</span>
+                            <button
+                              onClick={() => void changeCopies(card, { ...copies, [id]: n + 1 })}
+                              disabled={busy === card.id || n >= 999}
+                              aria-label={`Add one: ${label}`}
+                            >
+                              +
+                            </button>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {mine && others.length > 0 && (
+                  <select
+                    className="add-version"
+                    aria-label={`Add another version of ${card.name}`}
+                    value=""
+                    disabled={busy === card.id}
+                    onChange={(e) => void changeCopies(card, { ...copies, [e.target.value]: 1 })}
+                  >
+                    <option value="" disabled>
+                      Add version
+                    </option>
+                    {others.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}, {v.eur != null ? formatEur(v.eur) : "no price"}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {mine && owned.length > 1 && (
                   <button
                     className={featured === card.id ? "feature on" : "feature"}

@@ -10,6 +10,7 @@ import {
   type SessionUser,
 } from "./auth";
 import { ensureSchema } from "./schema";
+import { getPrices } from "./prices";
 import { LIMITS, clear, prune, record, retryAfter, tooMany } from "./ratelimit";
 
 type AppEnv = { Bindings: Env; Variables: { user: SessionUser } };
@@ -17,6 +18,8 @@ type Ctx = Context<AppEnv>;
 
 const TCGDEX = "https://api.tcgdex.net/v2/en";
 const MAX_DEX = 1025;
+const CARD_ID_RE = /^[\w.-]{1,64}$/;
+const MAX_COPIES = 999;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const app = new Hono<AppEnv>().basePath("/api");
@@ -246,16 +249,36 @@ const requireUser = async (c: Ctx, next: () => Promise<void>) => {
 };
 app.use("/collection", requireUser);
 app.use("/collection/*", requireUser);
+app.use("/prices", requireUser);
+
+app.post("/prices", async (c) => {
+  const b = await c.req.json<{ ids: unknown }>().catch(() => null);
+  if (!Array.isArray(b?.ids) || b.ids.length > 500) return c.json({ error: "Those prices could not be loaded." }, 400);
+  const ids = [...new Set(b.ids.filter((id): id is string => typeof id === "string" && CARD_ID_RE.test(id)))];
+  return c.json(await getPrices(c.env.DB, ids, (url, ttl) => cachedJson(c, url, ttl)));
+});
 
 app.get("/collection", async (c) => {
-  const { results } = await c.env.DB.prepare(
+  const cards = c.env.DB.prepare(
     `SELECT dex_id AS dexId, card_id AS cardId, card_name AS name, image, set_name AS setName,
             featured, added_at AS addedAt
      FROM owned_cards WHERE user_id = ? ORDER BY dex_id, added_at`,
-  )
-    .bind(c.var.user.id)
-    .all();
-  return c.json({ cards: results.map((r) => ({ ...r, featured: Boolean(r.featured) })) });
+  ).bind(c.var.user.id);
+  const copies = c.env.DB.prepare("SELECT card_id, variant, quantity FROM owned_copies WHERE user_id = ?").bind(
+    c.var.user.id,
+  );
+  const [cardRows, copyRows] = await c.env.DB.batch<Record<string, unknown>>([cards, copies]);
+  const byCard = new Map<string, Record<string, number>>();
+  for (const r of copyRows.results as { card_id: string; variant: string; quantity: number }[]) {
+    byCard.set(r.card_id, { ...byCard.get(r.card_id), [r.variant]: r.quantity });
+  }
+  return c.json({
+    cards: cardRows.results.map((r) => ({
+      ...r,
+      featured: Boolean(r.featured),
+      copies: byCard.get(r.cardId as string) ?? { "": 1 },
+    })),
+  });
 });
 
 app.post("/collection", async (c) => {
@@ -265,7 +288,7 @@ app.post("/collection", async (c) => {
   if (
     !b ||
     !Number.isInteger(b.dexId) || b.dexId < 1 || b.dexId > MAX_DEX ||
-    typeof b.cardId !== "string" || !/^[\w.-]{1,64}$/.test(b.cardId) ||
+    typeof b.cardId !== "string" || !CARD_ID_RE.test(b.cardId) ||
     typeof b.name !== "string" ||
     typeof b.image !== "string" || !b.image.startsWith("https://assets.tcgdex.net/")
   ) {
@@ -287,12 +310,50 @@ app.post("/collection", async (c) => {
   return c.json({ ok: true });
 });
 
+// Replaces how many copies of each version the user has of a card already in the album.
+app.put("/collection/:dex/:cardId/copies", async (c) => {
+  const dex = Number(c.req.param("dex"));
+  const cardId = c.req.param("cardId");
+  const b = await c.req.json<{ copies: Record<string, number> }>().catch(() => null);
+  const copies = b?.copies && typeof b.copies === "object" ? Object.entries(b.copies).filter(([, n]) => n !== 0) : [];
+  if (
+    copies.length < 1 || copies.length > 40 ||
+    copies.some(([v, n]) => !/^[\w.-]{0,80}$/.test(v) || !Number.isInteger(n) || n < 1 || n > MAX_COPIES)
+  ) {
+    return c.json({ error: `Choose between 1 and ${MAX_COPIES} copies.` }, 400);
+  }
+  const db = c.env.DB;
+  const uid = c.var.user.id;
+  const owned = await db
+    .prepare("SELECT 1 FROM owned_cards WHERE user_id = ? AND dex_id = ? AND card_id = ?")
+    .bind(uid, dex, cardId)
+    .first();
+  if (!owned) return c.json({ error: "That card isn't in your album." }, 404);
+  await db.batch([
+    db.prepare("DELETE FROM owned_copies WHERE user_id = ? AND card_id = ?").bind(uid, cardId),
+    ...copies.map(([variant, n]) =>
+      db
+        .prepare("INSERT INTO owned_copies (user_id, card_id, variant, quantity) VALUES (?, ?, ?, ?)")
+        .bind(uid, cardId, variant, n),
+    ),
+  ]);
+  return c.json({ ok: true });
+});
+
 app.delete("/collection/:dex/:cardId", async (c) => {
   const dex = Number(c.req.param("dex"));
   const cardId = c.req.param("cardId");
   const db = c.env.DB;
   const uid = c.var.user.id;
   await db.prepare("DELETE FROM owned_cards WHERE user_id = ? AND dex_id = ? AND card_id = ?").bind(uid, dex, cardId).run();
+  // A card with two Pokémon can still be in the other one's slot.
+  await db
+    .prepare(
+      `DELETE FROM owned_copies WHERE user_id = ?1 AND card_id = ?2
+         AND NOT EXISTS (SELECT 1 FROM owned_cards WHERE user_id = ?1 AND card_id = ?2)`,
+    )
+    .bind(uid, cardId)
+    .run();
   // Keep one card featured as the sticker if any remain.
   await db
     .prepare(

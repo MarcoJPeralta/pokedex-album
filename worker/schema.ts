@@ -27,6 +27,21 @@ export const SCHEMA = [
     added_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, dex_id, card_id)
   )`,
+  // How many copies of each version (normal, reverse, 1st edition...) a user has. A card in
+  // owned_cards with no rows here is one copy of its main version.
+  `CREATE TABLE IF NOT EXISTS owned_copies (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    card_id TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    PRIMARY KEY (user_id, card_id, variant)
+  )`,
+  // Market prices shared by all users, see worker/prices.ts.
+  `CREATE TABLE IF NOT EXISTS card_prices (
+    card_id TEXT PRIMARY KEY,
+    variants TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+  )`,
   // Failed logins and sign-ups, keyed like "login-email:a@b.c" or "login-ip:1.2.3.4".
   `CREATE TABLE IF NOT EXISTS auth_attempts (
     key TEXT NOT NULL,

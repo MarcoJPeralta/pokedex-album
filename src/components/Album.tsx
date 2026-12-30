@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type OwnedCard, type User } from "../api";
+import { formatEur, worth, type Prices } from "../prices";
 import { REGIONS, SPECIES, matchSpecies, pad, type Species } from "../species";
 import Slot from "./Slot";
 import CardSheet from "./CardSheet";
@@ -15,6 +16,9 @@ export default function Album({ user, onLogout }: { user: User; onLogout: () => 
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<Species | null>(null);
   const [justStuck, setJustStuck] = useState<number | null>(null);
+  const [prices, setPrices] = useState<Prices>(new Map());
+  const [priceError, setPriceError] = useState(false);
+  const pricesRef = useRef<Prices>(prices);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -34,6 +38,33 @@ export default function Album({ user, onLogout }: { user: User; onLogout: () => 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // The server looks up a few cards per request and hands back the rest, so keep asking.
+  const loadPrices = useCallback(async (ids: string[], live: () => boolean = () => true) => {
+    let todo = ids.filter((id) => !pricesRef.current.has(id));
+    try {
+      while (todo.length && live()) {
+        const r = await api.prices(todo.slice(0, 500));
+        pricesRef.current = new Map([...pricesRef.current, ...Object.entries(r.prices)]);
+        setPrices(pricesRef.current);
+        todo = [...r.pending, ...todo.slice(500)];
+      }
+      setPriceError(false);
+    } catch {
+      setPriceError(true);
+    }
+  }, []);
+
+  const allOwned = useMemo(() => [...owned.values()].flat(), [owned]);
+  const collection = useMemo(() => worth(allOwned, prices), [allOwned, prices]);
+
+  useEffect(() => {
+    let live = true;
+    void loadPrices([...new Set(allOwned.map((c) => c.cardId))], () => live);
+    return () => {
+      live = false;
+    };
+  }, [allOwned, loadPrices]);
 
   // "/" focuses search on desktop.
   useEffect(() => {
@@ -147,6 +178,26 @@ export default function Album({ user, onLogout }: { user: User; onLogout: () => 
       </div>
 
       <main className="page">
+        {collection.copies > 0 && (
+          <section className="worth" aria-label="Collection value">
+            <span className="worth-label">Collection value</span>
+            <strong className="worth-num">{formatEur(collection.value)}</strong>
+            <span className="worth-note">
+              {collection.copies} {collection.copies === 1 ? "card" : "cards"}
+              {collection.unpriced > 0 && `, ${collection.unpriced} without a price`}
+              {collection.loading && !priceError && ", still adding up…"}
+            </span>
+            {priceError && (
+              <span className="worth-note" role="alert">
+                Some prices didn't load.{" "}
+                <button className="link" onClick={() => void loadPrices(allOwned.map((c) => c.cardId))}>
+                  Try again
+                </button>
+              </span>
+            )}
+          </section>
+        )}
+
         {searching ? (
           <div className="page-head" aria-live="polite">
             {exact ? (
@@ -210,6 +261,8 @@ export default function Album({ user, onLogout }: { user: User; onLogout: () => 
         <CardSheet
           species={open}
           owned={owned.get(open.dex) ?? []}
+          prices={prices}
+          loadPrices={loadPrices}
           onClose={() => setOpen(null)}
           onChange={async (stuckNew) => {
             await refresh();

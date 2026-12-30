@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { cardImg, type OwnedCard } from "../api";
+import { countCopies } from "../prices";
 import { pad, silhouette, type Species } from "../species";
 
 type Props = { species: Species; cards?: OwnedCard[]; fresh: boolean; onOpen: (s: Species) => void };
@@ -9,7 +10,7 @@ const tilt = (dex: number) => (((dex * 37) % 7) - 3) * 0.6;
 
 function Slot({ species, cards, fresh, onOpen }: Props) {
   const sticker = cards?.find((c) => c.featured) ?? cards?.[0];
-  const extra = (cards?.length ?? 0) - 1;
+  const extra = (cards ?? []).reduce((n, c) => n + countCopies(c.copies), 0) - 1;
   const label = sticker
     ? `#${pad(species.dex)} ${species.name}, collected${extra > 0 ? `, ${extra + 1} cards` : ""}`
     : `#${pad(species.dex)} ${species.name}, missing`;
