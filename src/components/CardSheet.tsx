@@ -12,12 +12,16 @@ type Props = {
   onChange: (stuckNew: boolean) => Promise<void>;
 };
 
+// The version list opens under the card, which may be below the fold.
+const reveal = (el: HTMLElement | null) => el?.scrollIntoView({ block: "nearest" });
+
 export default function CardSheet({ species, owned, prices, loadPrices, onClose, onChange }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [cards, setCards] = useState<TcgCard[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [picking, setPicking] = useState<string | null>(null);
 
   const ownedById = useMemo(() => new Map(owned.map((c) => [c.cardId, c])), [owned]);
   const featured = owned.find((c) => c.featured)?.cardId;
@@ -53,12 +57,27 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
     return [...list].sort((a, b) => Number(ownedById.has(b.id)) - Number(ownedById.has(a.id)));
   }, [cards, filter, ownedById]);
 
-  async function add(card: TcgCard) {
+  /** Every copy is added by picking its version, unless there's nothing to pick. */
+  function choose(card: TcgCard) {
+    const variants = prices.get(card.id);
+    if (variants === null || variants?.length === 1) void add(card, variants?.[0].id ?? "");
+    else setPicking(card.id);
+  }
+
+  async function add(card: TcgCard, variant: string) {
+    const mine = ownedById.get(card.id);
+    if (mine) {
+      const copies = resolveCopies(mine.copies, prices.get(card.id));
+      await changeCopies(card, { ...copies, [variant]: (copies[variant] ?? 0) + 1 });
+      setPicking(null);
+      return;
+    }
     setBusy(card.id);
     setError(null);
     const wasEmpty = owned.length === 0;
     try {
-      await api.addCard(species.dex, card);
+      await api.addCard(species.dex, card, variant);
+      setPicking(null);
       await onChange(wasEmpty);
     } catch (e) {
       setError((e as Error).message);
@@ -147,7 +166,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
 
         {cards && cards.length > 0 && (
           <p className="price-note">
-            Prices are Cardmarket's 30-day average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
+            Prices are Cardmarket's 7-day average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
             converted to euros.
           </p>
         )}
@@ -158,17 +177,12 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
             const mine = Boolean(ownedCard);
             const variants = prices.get(card.id);
             const copies = ownedCard ? resolveCopies(ownedCard.copies, variants) : {};
-            const others = variants?.filter((v) => !copies[v.id]) ?? [];
             const main = variants?.[0]?.eur;
             return (
               <li key={card.id} className={mine ? "tcg mine" : "tcg"}>
                 <button
                   className="tcg-btn"
-                  onClick={() => {
-                    if (!mine) return void add(card);
-                    const id = variants?.[0]?.id ?? "";
-                    void changeCopies(card, { ...copies, [id]: (copies[id] ?? 0) + 1 });
-                  }}
+                  onClick={() => choose(card)}
                   disabled={busy === card.id}
                   aria-label={`${mine ? "Add another copy of" : "Add"} ${card.name}, ${card.setName ?? "unknown set"} ${card.number}`}
                 >
@@ -194,52 +208,49 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
                   <ul className="copies">
                     {Object.entries(copies).map(([id, n]) => {
                       const v = variants?.find((x) => x.id === id);
-                      const label = v?.label ?? "Copies";
+                      const label = v?.label ?? "Card";
                       return (
                         <li key={id}>
-                          <span className="copies-label">{label}</span>
+                          <span className="copies-label">
+                            {n > 1 && <b>{n}× </b>}
+                            {label}
+                          </span>
                           <span className="tcg-price">
                             {v?.eur != null ? formatEur(v.eur) : variants === undefined ? "…" : "No price"}
                           </span>
-                          <span className="stepper">
-                            <button
-                              onClick={() => void changeCopies(card, { ...copies, [id]: n - 1 })}
-                              disabled={busy === card.id}
-                              aria-label={`Remove one: ${label}`}
-                            >
-                              −
-                            </button>
-                            <span aria-label={`${n} owned`}>{n}</span>
-                            <button
-                              onClick={() => void changeCopies(card, { ...copies, [id]: n + 1 })}
-                              disabled={busy === card.id || n >= 999}
-                              aria-label={`Add one: ${label}`}
-                            >
-                              +
-                            </button>
-                          </span>
+                          <button
+                            className="copies-remove"
+                            onClick={() => void changeCopies(card, { ...copies, [id]: n - 1 })}
+                            disabled={busy === card.id}
+                            aria-label={`Remove one ${label}`}
+                          >
+                            ×
+                          </button>
                         </li>
                       );
                     })}
                   </ul>
                 )}
-                {mine && others.length > 0 && (
-                  <select
-                    className="add-version"
-                    aria-label={`Add another version of ${card.name}`}
-                    value=""
-                    disabled={busy === card.id}
-                    onChange={(e) => void changeCopies(card, { ...copies, [e.target.value]: 1 })}
-                  >
-                    <option value="" disabled>
-                      Add version
-                    </option>
-                    {others.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}, {v.eur != null ? formatEur(v.eur) : "no price"}
-                      </option>
+                {picking === card.id ? (
+                  <div key={variants ? "ready" : "loading"} ref={reveal} className="versions" role="group" aria-label={`Which version of ${card.name}?`}>
+                    <span className="versions-title">Which version?</span>
+                    {!variants && <span className="muted">Loading versions…</span>}
+                    {variants?.map((v) => (
+                      <button key={v.id} onClick={() => void add(card, v.id)} disabled={busy === card.id}>
+                        <span>{v.label}</span>
+                        <b>{v.eur != null ? formatEur(v.eur) : "No price"}</b>
+                      </button>
                     ))}
-                  </select>
+                    <button className="versions-cancel" onClick={() => setPicking(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  mine && (
+                    <button className="feature" onClick={() => choose(card)} disabled={busy === card.id}>
+                      Add another
+                    </button>
+                  )
                 )}
                 {mine && owned.length > 1 && (
                   <button

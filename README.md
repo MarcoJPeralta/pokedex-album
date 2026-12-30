@@ -6,7 +6,7 @@ A Pokémon TCG sticker album. There is one slot per Pokémon (National Pokédex 
 - **API:** Hono on Cloudflare Workers (`worker/`)
 - **Database:** Cloudflare D1. The schema is created automatically on first request (`worker/schema.ts`).
 - **Card data and images:** [TCGdex](https://tcgdex.dev). Physical cards only; TCG Pocket is excluded.
-- **Prices:** Cardmarket 30-day average in euros, from TCGdex. 1st editions and cards Cardmarket doesn't list use TCGplayer prices, converted with the ECB rate from [Frankfurter](https://frankfurter.dev). Kept in D1 for 24 hours (`worker/prices.ts`). No API keys needed.
+- **Prices:** Cardmarket 7-day average in euros, from TCGdex. 1st editions and cards Cardmarket doesn't list use TCGplayer prices, converted with the ECB rate from [Frankfurter](https://frankfurter.dev). Kept in D1 for 24 hours (`worker/prices.ts`). No API keys needed.
 - **Silhouettes:** PokeAPI sprites. Species names come from `src/data/species.json`, generated from PokeAPI's CSV data.
 
 ## Develop

@@ -45,8 +45,8 @@ export const api = {
   logout: () => request("/auth/logout", { method: "POST" }),
   collection: () => request<{ cards: OwnedCard[] }>("/collection"),
   cards: (dex: number) => request<TcgCard[]>(`/cards/${dex}`),
-  addCard: (dexId: number, card: TcgCard) =>
-    request("/collection", post({ dexId, cardId: card.id, name: card.name, image: card.image, setName: card.setName })),
+  addCard: (dexId: number, card: TcgCard, variant: string) =>
+    request("/collection", post({ dexId, cardId: card.id, name: card.name, image: card.image, setName: card.setName, variant })),
   removeCard: (dexId: number, cardId: string) =>
     request(`/collection/${dexId}/${encodeURIComponent(cardId)}`, { method: "DELETE" }),
   setCopies: (dexId: number, cardId: string, copies: Copies) =>

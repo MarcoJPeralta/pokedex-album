@@ -19,6 +19,7 @@ type Ctx = Context<AppEnv>;
 const TCGDEX = "https://api.tcgdex.net/v2/en";
 const MAX_DEX = 1025;
 const CARD_ID_RE = /^[\w.-]{1,64}$/;
+const VARIANT_RE = /^[\w.-]{0,80}$/;
 const MAX_COPIES = 999;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -283,12 +284,13 @@ app.get("/collection", async (c) => {
 
 app.post("/collection", async (c) => {
   const b = await c.req
-    .json<{ dexId: number; cardId: string; name: string; image: string; setName?: string | null }>()
+    .json<{ dexId: number; cardId: string; name: string; image: string; setName?: string | null; variant?: string }>()
     .catch(() => null);
   if (
     !b ||
     !Number.isInteger(b.dexId) || b.dexId < 1 || b.dexId > MAX_DEX ||
     typeof b.cardId !== "string" || !CARD_ID_RE.test(b.cardId) ||
+    (b.variant !== undefined && (typeof b.variant !== "string" || !VARIANT_RE.test(b.variant))) ||
     typeof b.name !== "string" ||
     typeof b.image !== "string" || !b.image.startsWith("https://assets.tcgdex.net/")
   ) {
@@ -296,6 +298,14 @@ app.post("/collection", async (c) => {
   }
   const db = c.env.DB;
   const uid = c.var.user.id;
+  // Already in another Pokémon's slot: it's the same card, so its copies stay as they are.
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO owned_copies (user_id, card_id, variant, quantity)
+       SELECT ?1, ?2, ?3, 1 WHERE NOT EXISTS (SELECT 1 FROM owned_cards WHERE user_id = ?1 AND card_id = ?2)`,
+    )
+    .bind(uid, b.cardId, b.variant ?? "")
+    .run();
   const hasFeatured = await db
     .prepare("SELECT 1 FROM owned_cards WHERE user_id = ? AND dex_id = ? AND featured = 1")
     .bind(uid, b.dexId)
@@ -318,7 +328,7 @@ app.put("/collection/:dex/:cardId/copies", async (c) => {
   const copies = b?.copies && typeof b.copies === "object" ? Object.entries(b.copies).filter(([, n]) => n !== 0) : [];
   if (
     copies.length < 1 || copies.length > 40 ||
-    copies.some(([v, n]) => !/^[\w.-]{0,80}$/.test(v) || !Number.isInteger(n) || n < 1 || n > MAX_COPIES)
+    copies.some(([v, n]) => !VARIANT_RE.test(v) || !Number.isInteger(n) || n < 1 || n > MAX_COPIES)
   ) {
     return c.json({ error: `Choose between 1 and ${MAX_COPIES} copies.` }, 400);
   }

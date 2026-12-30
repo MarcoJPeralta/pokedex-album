@@ -25,9 +25,9 @@ export type RawCard = { variants_detailed?: RawVariant[]; pricing?: Pricing };
 const TYPE_LABEL: Record<string, string> = { normal: "Normal", holo: "Holo", reverse: "Reverse holo" };
 const humanize = (s: string) => s.replace(/-(?!\d)/g, " ");
 
-/** The 30-day average is steadier than the trend, which can be cents on rarely sold cards. */
+/** The 7-day average follows the market closely; the trend can be cents on rarely sold cards. */
 function cardmarketPrice(m: Cardmarket, suffix: "" | "-holo"): number | null {
-  for (const field of ["avg30", "avg7", "trend", "avg", "low"]) {
+  for (const field of ["avg7", "avg30", "trend", "avg", "low"]) {
     const v = m[field + suffix];
     if (typeof v === "number" && v > 0) return v;
   }
