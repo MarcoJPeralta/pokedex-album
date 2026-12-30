@@ -6,6 +6,7 @@ import {
   destroySession,
   hashPassword,
   randomToken,
+  sha256,
   verifyPassword,
   type SessionUser,
 } from "./auth";
@@ -105,6 +106,34 @@ app.post("/auth/login", async (c) => {
   await clear(c.env.DB, emailLimit.key);
   await createSession(c, row.id);
   return c.json({ user: { id: row.id, email: row.email, name: row.name } });
+});
+
+// Choosing a new password from a reset link. The link works once.
+app.post("/auth/reset", async (c) => {
+  const body = await c.req.json<{ token?: unknown; password?: unknown }>().catch(() => null);
+  const token = typeof body?.token === "string" ? body.token : "";
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (password.length < 8) return c.json({ error: "Use a password with at least 8 characters." }, 400);
+
+  const db = c.env.DB;
+  const reset = await db
+    .prepare("DELETE FROM password_resets WHERE token_hash = ? AND expires_at > ? RETURNING user_id")
+    .bind(await sha256(token), Date.now())
+    .first<{ user_id: string }>();
+  const user = reset
+    ? await db.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(reset.user_id).first<SessionUser>()
+    : null;
+  if (!user) return c.json({ error: "This link has expired or was already used. Ask for a new one." }, 400);
+
+  await db.batch([
+    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(password), user.id),
+    db.prepare("DELETE FROM password_resets WHERE user_id = ?").bind(user.id),
+    // Whoever knew the old password is logged out.
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+  ]);
+  await clear(db, LIMITS.loginEmail(user.email).key);
+  await createSession(c, user.id);
+  return c.json({ user });
 });
 
 app.post("/auth/logout", async (c) => {

@@ -15,6 +15,12 @@ export const SCHEMA = [
     expires_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`,
+  // Single-use links to choose a new password. Only the token's hash is stored.
+  `CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  )`,
   // One row per card a user owns. A Pokémon counts as collected when it has at least one row.
   `CREATE TABLE IF NOT EXISTS owned_cards (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

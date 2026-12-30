@@ -42,6 +42,7 @@ export const api = {
   login: (email: string, password: string) => request<{ user: User }>("/auth/login", post({ email, password })),
   register: (email: string, password: string, name: string) =>
     request<{ user: User }>("/auth/register", post({ email, password, name })),
+  resetPassword: (token: string, password: string) => request<{ user: User }>("/auth/reset", post({ token, password })),
   logout: () => request("/auth/logout", { method: "POST" }),
   collection: () => request<{ cards: OwnedCard[] }>("/collection"),
   cards: (dex: number) => request<TcgCard[]>(`/cards/${dex}`),
