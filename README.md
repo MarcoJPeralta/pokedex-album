@@ -35,4 +35,4 @@ npm run deploy     # builds, creates the D1 database on first deploy, uploads
    ```
    For local dev, put both in `.dev.vars` instead.
 
-The Google button appears once both secrets are set. A Google account with the same verified email as an existing email/password account is linked to it automatically.
+The Google button appears once both secrets are set. A Google account with the same verified email as an existing email/password account is linked to it automatically. Linking removes the old password and logs out other sessions, because sign-up doesn't verify email addresses.

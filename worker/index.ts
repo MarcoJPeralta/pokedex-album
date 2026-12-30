@@ -204,7 +204,13 @@ app.get("/auth/google/callback", async (c) => {
     // Link to an existing email/password account with the same verified email.
     user = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
     if (user) {
-      await db.prepare("UPDATE users SET google_sub = ? WHERE id = ?").bind(info.sub, user.id).run();
+      // Sign-up doesn't verify emails, so someone else may have made this account. Google proves who
+      // owns the address: drop every other way in.
+      await db.batch([
+        db.prepare("UPDATE users SET google_sub = ?, password_hash = NULL WHERE id = ?").bind(info.sub, user.id),
+        db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+        db.prepare("DELETE FROM password_resets WHERE user_id = ?").bind(user.id),
+      ]);
     } else {
       user = { id: crypto.randomUUID() };
       await db
