@@ -7,7 +7,7 @@ import CardSheet from "./CardSheet";
 
 type Filter = "all" | "have" | "need";
 
-export default function Album({ user, onLogout }: { user: User; onLogout: () => void }) {
+export default function Album({ user, onLogout, onSetPassword }: { user: User; onLogout: () => void; onSetPassword: () => void }) {
   const [owned, setOwned] = useState<Map<number, OwnedCard[]>>(new Map());
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -117,6 +117,11 @@ export default function Album({ user, onLogout }: { user: User; onLogout: () => 
             <div className="account-menu">
               <p>{user.name ?? user.email}</p>
               {user.name && <p className="muted">{user.email}</p>}
+              {user.hasPassword === false && (
+                <button className="btn btn-ghost" onClick={onSetPassword}>
+                  Set a password
+                </button>
+              )}
               <button className="btn btn-ghost" onClick={onLogout}>
                 Log out
               </button>

@@ -136,6 +136,20 @@ app.post("/auth/reset", async (c) => {
   return c.json({ user });
 });
 
+// Adds a password to an account that has none. Those only come from Google, which verified the email.
+app.post("/auth/password", async (c) => {
+  const user = await currentUser(c);
+  if (!user) return c.json({ error: "Log in first." }, 401);
+  const body = await c.req.json<{ password?: unknown }>().catch(() => null);
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (password.length < 8) return c.json({ error: "Use a password with at least 8 characters." }, 400);
+  const { meta } = await c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ? AND password_hash IS NULL")
+    .bind(await hashPassword(password), user.id)
+    .run();
+  if (!meta.changes) return c.json({ error: "This account already has a password." }, 409);
+  return c.json({ user: { ...user, hasPassword: true } });
+});
+
 app.post("/auth/logout", async (c) => {
   await destroySession(c);
   return c.json({ ok: true });
@@ -199,13 +213,19 @@ app.get("/auth/google/callback", async (c) => {
 
   const db = c.env.DB;
   const email = info.email.toLowerCase();
+  let lostPassword = false;
   let user = await db.prepare("SELECT id FROM users WHERE google_sub = ?").bind(info.sub).first<{ id: string }>();
   if (!user) {
     // Link to an existing email/password account with the same verified email.
-    user = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
-    if (user) {
+    const existing = await db
+      .prepare("SELECT id, password_hash FROM users WHERE email = ?")
+      .bind(email)
+      .first<{ id: string; password_hash: string | null }>();
+    if (existing) {
+      user = existing;
+      lostPassword = existing.password_hash !== null;
       // Sign-up doesn't verify emails, so someone else may have made this account. Google proves who
-      // owns the address: drop every other way in.
+      // owns the address: drop every other way in. The owner can set a password again right after.
       await db.batch([
         db.prepare("UPDATE users SET google_sub = ?, password_hash = NULL WHERE id = ?").bind(info.sub, user.id),
         db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
@@ -220,7 +240,7 @@ app.get("/auth/google/callback", async (c) => {
     }
   }
   await createSession(c, user.id);
-  return c.redirect("/");
+  return c.redirect(lostPassword ? "/#set-password" : "/");
 });
 
 /* ---------------------------------------------------------- card data -- */

@@ -1,4 +1,4 @@
-export type User = { id: string; email: string; name: string | null };
+export type User = { id: string; email: string; name: string | null; hasPassword?: boolean };
 
 /** Number of copies per version id; "" is a copy whose version was never chosen. */
 export type Copies = Record<string, number>;
@@ -43,6 +43,7 @@ export const api = {
   register: (email: string, password: string, name: string) =>
     request<{ user: User }>("/auth/register", post({ email, password, name })),
   resetPassword: (token: string, password: string) => request<{ user: User }>("/auth/reset", post({ token, password })),
+  setPassword: (password: string) => request<{ user: User }>("/auth/password", post({ password })),
   logout: () => request("/auth/logout", { method: "POST" }),
   collection: () => request<{ cards: OwnedCard[] }>("/collection"),
   cards: (dex: number) => request<TcgCard[]>(`/cards/${dex}`),

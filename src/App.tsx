@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type User } from "./api";
 import AuthScreen from "./components/AuthScreen";
 import Album from "./components/Album";
-import ResetScreen from "./components/ResetScreen";
+import PasswordScreen from "./components/PasswordScreen";
 
 const OAUTH_ERRORS: Record<string, string> = {
   google_failed: "Google sign-in didn't finish. Try again.",
@@ -13,8 +13,12 @@ const OAUTH_ERRORS: Record<string, string> = {
 // Reset links look like /#reset=<token>. The part after # never reaches server logs.
 const resetToken = () => /^#reset=([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 
+// Google sign-in lands here after turning off the account's old password.
+const wantsPassword = () => location.hash === "#set-password";
+
 export default function App() {
   const [reset, setReset] = useState(resetToken);
+  const [setting, setSetting] = useState(wantsPassword);
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [google, setGoogle] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -36,34 +40,52 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setReset(resetToken());
+    const onHash = () => {
+      setReset(resetToken());
+      setSetting(wantsPassword());
+    };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
   }, []);
 
-  const closeReset = () => {
+  const closePassword = () => {
     history.replaceState(null, "", "/");
     setReset(null);
+    setSetting(false);
   };
 
   if (user === undefined) return <div className="boot" aria-busy="true" />;
   if (reset) {
     return (
-      <ResetScreen
+      <PasswordScreen
         key={reset}
-        token={reset}
-        onDone={(u) => {
-          setUser(u);
-          closeReset();
+        cancelLabel="Go to log in"
+        onSave={async (password) => {
+          setUser((await api.resetPassword(reset, password)).user);
+          closePassword();
         }}
-        onCancel={closeReset}
+        onCancel={closePassword}
       />
     );
   }
   if (!user) return <AuthScreen google={google} notice={notice} onAuthed={setUser} />;
+  if (setting && user.hasPassword === false) {
+    return (
+      <PasswordScreen
+        intro="You can always log in with Google. To log in with your email too, type the password you had before or a new one."
+        cancelLabel="Skip, just use Google"
+        onSave={async (password) => {
+          setUser((await api.setPassword(password)).user);
+          closePassword();
+        }}
+        onCancel={closePassword}
+      />
+    );
+  }
   return (
     <Album
       user={user}
+      onSetPassword={() => setSetting(true)}
       onLogout={async () => {
         await api.logout();
         setUser(null);

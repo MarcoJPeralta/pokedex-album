@@ -68,16 +68,16 @@ export async function destroySession(c: AuthCtx) {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
 }
 
-export type SessionUser = { id: string; email: string; name: string | null };
+export type SessionUser = { id: string; email: string; name: string | null; hasPassword?: boolean };
 
 export async function currentUser(c: AuthCtx): Promise<SessionUser | null> {
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return null;
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.email, u.name, u.password_hash IS NOT NULL AS hasPassword FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ?`,
   )
     .bind(await sha256(token), Date.now())
     .first<SessionUser>();
-  return row ?? null;
+  return row && { ...row, hasPassword: Boolean(row.hasPassword) };
 }

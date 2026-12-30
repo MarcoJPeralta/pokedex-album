@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { api, type User } from "../api";
 
-type Props = { token: string; onDone: (u: User) => void; onCancel: () => void };
+type Props = { intro?: string; cancelLabel: string; onSave: (password: string) => Promise<void>; onCancel: () => void };
 
-export default function ResetScreen({ token, onDone, onCancel }: Props) {
+/** Choose a password, from a reset link or for an account that only has Google. */
+export default function PasswordScreen({ intro, cancelLabel, onSave, onCancel }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -15,7 +15,7 @@ export default function ResetScreen({ token, onDone, onCancel }: Props) {
     setBusy(true);
     setError(null);
     try {
-      onDone((await api.resetPassword(token, password)).user);
+      await onSave(password);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -27,13 +27,14 @@ export default function ResetScreen({ token, onDone, onCancel }: Props) {
     <main className="cover">
       <section className="cover-panel">
         <h1 className="cover-title">
-          New
+          Your
           <br />
           password
         </h1>
+        {intro && <p className="cover-lede">{intro}</p>}
         <form className="auth-form" onSubmit={submit}>
           <label>
-            <span>New password (at least 8 characters)</span>
+            <span>Password (at least 8 characters)</span>
             <input name="password" type="password" autoComplete="new-password" minLength={8} required />
           </label>
           <label>
@@ -51,7 +52,7 @@ export default function ResetScreen({ token, onDone, onCancel }: Props) {
         </form>
         <p className="switch">
           <button type="button" className="link" onClick={onCancel}>
-            Go to log in
+            {cancelLabel}
           </button>
         </p>
       </section>
