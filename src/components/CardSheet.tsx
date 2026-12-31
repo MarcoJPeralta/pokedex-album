@@ -35,7 +35,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
   useEffect(() => {
     let live = true;
     api
-      .cards(species.dex)
+      .cards(species.id)
       .then((c) => {
         if (!live) return;
         setCards(c);
@@ -45,7 +45,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
     return () => {
       live = false;
     };
-  }, [species.dex, loadPrices]);
+  }, [species.id, loadPrices]);
 
   // Owned cards first, then newest sets.
   const shown = useMemo(() => {
@@ -76,7 +76,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
     setError(null);
     const wasEmpty = owned.length === 0;
     try {
-      await api.addCard(species.dex, card, variant);
+      await api.addCard(species.id, card, variant);
       setPicking(null);
       await onChange(wasEmpty);
     } catch (e) {
@@ -90,8 +90,8 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
     setBusy(card.id);
     setError(null);
     try {
-      if (countCopies(copies) === 0) await api.removeCard(species.dex, card.id);
-      else await api.setCopies(species.dex, card.id, copies);
+      if (countCopies(copies) === 0) await api.removeCard(species.id, card.id);
+      else await api.setCopies(species.id, card.id, copies);
       await onChange(false);
     } catch (e) {
       setError((e as Error).message);
@@ -103,7 +103,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
   async function makeSticker(card: TcgCard) {
     setBusy(card.id);
     try {
-      await api.feature(species.dex, card.id);
+      await api.feature(species.id, card.id);
       await onChange(false);
     } catch (e) {
       setError((e as Error).message);
@@ -166,7 +166,7 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
 
         {cards && cards.length > 0 && (
           <p className="price-note">
-            Prices are Cardmarket's 7-day average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
+            Prices are Cardmarket's 24-hour average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
             converted to euros.
           </p>
         )}

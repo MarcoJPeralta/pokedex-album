@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type OwnedCard, type User } from "../api";
 import { formatEur, worth, type Prices } from "../prices";
-import { REGIONS, SPECIES, matchSpecies, pad, type Species } from "../species";
+import { FORMS, FORMS_PAGE, REGIONS, SLOTS, SPECIES, matchSpecies, pad, type Species } from "../species";
 import Slot from "./Slot";
 import CardSheet from "./CardSheet";
 
@@ -79,22 +79,23 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
   }, []);
 
   const searching = query.trim().length > 0;
-  const has = (s: Species) => owned.has(s.dex);
+  const has = (s: Species) => owned.has(s.id);
+  const page = useMemo(() => (gen === FORMS_PAGE ? FORMS : SPECIES.filter((s) => s.gen === gen)), [gen]);
 
   const visible = useMemo(() => {
-    const base = searching ? SPECIES.filter(matchSpecies(query)) : SPECIES.filter((s) => s.gen === gen);
-    if (filter === "have") return base.filter((s) => owned.has(s.dex));
-    if (filter === "need") return base.filter((s) => !owned.has(s.dex));
+    const base = searching ? SLOTS.filter(matchSpecies(query)) : page;
+    if (filter === "have") return base.filter((s) => owned.has(s.id));
+    if (filter === "need") return base.filter((s) => !owned.has(s.id));
     return base;
-  }, [searching, query, gen, filter, owned]);
+  }, [searching, query, page, filter, owned]);
 
   const total = SPECIES.length;
-  const collected = owned.size;
+  // The Pokédex count is about the originals; regional forms are counted on their own page.
+  const collected = SPECIES.filter(has).length;
   const region = REGIONS.find((r) => r.gen === gen)!;
-  const regionSpecies = SPECIES.filter((s) => s.gen === gen);
-  const regionHave = regionSpecies.filter(has).length;
+  const regionHave = page.filter(has).length;
 
-  const searchMatches = searching ? SPECIES.filter(matchSpecies(query)) : [];
+  const searchMatches = searching ? SLOTS.filter(matchSpecies(query)) : [];
   const exact = searchMatches.length === 1 ? searchMatches[0] : null;
 
   return (
@@ -224,9 +225,11 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
           <div className="page-head">
             <h2>{region.name}</h2>
             <p>
-              #{pad(regionSpecies[0].dex)} to #{pad(regionSpecies.at(-1)!.dex)}
+              {gen === FORMS_PAGE
+                ? "Alolan, Galarian, Hisuian and Paldean"
+                : `#${pad(page[0].dex)} to #${pad(page.at(-1)!.dex)}`}
               <span className="page-count">
-                {regionHave} of {regionSpecies.length} stuck
+                {regionHave} of {page.length} stuck
               </span>
             </p>
           </div>
@@ -252,10 +255,10 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
         <ol className="grid">
           {visible.map((s) => (
             <Slot
-              key={s.dex}
+              key={s.id}
               species={s}
-              cards={owned.get(s.dex)}
-              fresh={justStuck === s.dex}
+              cards={owned.get(s.id)}
+              fresh={justStuck === s.id}
               onOpen={setOpen}
             />
           ))}
@@ -265,13 +268,13 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
       {open && (
         <CardSheet
           species={open}
-          owned={owned.get(open.dex) ?? []}
+          owned={owned.get(open.id) ?? []}
           prices={prices}
           loadPrices={loadPrices}
           onClose={() => setOpen(null)}
           onChange={async (stuckNew) => {
             await refresh();
-            if (stuckNew) setJustStuck(open.dex);
+            if (stuckNew) setJustStuck(open.id);
           }}
         />
       )}

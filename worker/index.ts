@@ -11,6 +11,7 @@ import {
   type SessionUser,
 } from "./auth";
 import { ensureSchema } from "./schema";
+import { SLOTS, fitsSlot } from "../src/species";
 import { getPrices } from "./prices";
 import { LIMITS, clear, prune, record, retryAfter, tooMany } from "./ratelimit";
 
@@ -18,7 +19,8 @@ type AppEnv = { Bindings: Env; Variables: { user: SessionUser } };
 type Ctx = Context<AppEnv>;
 
 const TCGDEX = "https://api.tcgdex.net/v2/en";
-const MAX_DEX = 1025;
+// "dex" in routes and in the database is a slot id: a Pokédex number, or a regional form's own id.
+const slots = new Map(SLOTS.map((s) => [s.id, s]));
 const CARD_ID_RE = /^[\w.-]{1,64}$/;
 const VARIANT_RE = /^[\w.-]{0,80}$/;
 const MAX_COPIES = 999;
@@ -264,13 +266,13 @@ async function cachedJson<T>(c: Ctx, url: string, ttl: number): Promise<T> {
   return data;
 }
 
-// All cards that feature a given National Pokédex number, newest set first.
+// All cards for one album slot, newest set first.
 app.get("/cards/:dex", async (c) => {
-  const dex = Number(c.req.param("dex"));
-  if (!Number.isInteger(dex) || dex < 1 || dex > MAX_DEX) return c.json({ error: "Unknown Pokédex number." }, 400);
+  const slot = slots.get(Number(c.req.param("dex")));
+  if (!slot) return c.json({ error: "Unknown Pokédex number." }, 400);
 
   const [cards, sets] = await Promise.all([
-    cachedJson<TcgCard[]>(c, `${TCGDEX}/cards?dexId=eq:${dex}`, 86400),
+    cachedJson<TcgCard[]>(c, `${TCGDEX}/cards?dexId=eq:${slot.dex}`, 86400),
     cachedJson<TcgSet[]>(c, `${TCGDEX}/sets`, 86400),
   ]);
   const setOrder = new Map(sets.map((s, i) => [s.id, i]));
@@ -279,7 +281,7 @@ app.get("/cards/:dex", async (c) => {
 
   const result = cards
     // Physical cards only: skip entries without art and the digital-only TCG Pocket sets.
-    .filter((card) => card.image && !card.image.includes("/tcgp/"))
+    .filter((card) => card.image && !card.image.includes("/tcgp/") && fitsSlot(card.name, slot))
     .map((card) => ({
       id: card.id,
       name: card.name,
@@ -343,7 +345,7 @@ app.post("/collection", async (c) => {
     .catch(() => null);
   if (
     !b ||
-    !Number.isInteger(b.dexId) || b.dexId < 1 || b.dexId > MAX_DEX ||
+    !slots.has(b.dexId) ||
     typeof b.cardId !== "string" || !CARD_ID_RE.test(b.cardId) ||
     (b.variant !== undefined && (typeof b.variant !== "string" || !VARIANT_RE.test(b.variant))) ||
     typeof b.name !== "string" ||

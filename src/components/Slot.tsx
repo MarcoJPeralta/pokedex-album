@@ -20,11 +20,11 @@ function Slot({ species, cards, fresh, onOpen }: Props) {
       <button className="slot-btn" onClick={() => onOpen(species)} aria-label={label}>
         <span className="slot-frame">
           <span className="slot-num">{pad(species.dex)}</span>
-          <img className="slot-shadow" src={silhouette(species.dex)} alt="" loading="lazy" decoding="async" />
+          <img className="slot-shadow" src={silhouette(species.id)} alt="" loading="lazy" decoding="async" />
           {sticker && (
             <img
               className={`sticker${fresh ? " fresh" : ""}`}
-              style={{ "--tilt": `${tilt(species.dex)}deg` } as React.CSSProperties}
+              style={{ "--tilt": `${tilt(species.id)}deg` } as React.CSSProperties}
               src={cardImg(sticker.image)}
               alt=""
               loading="lazy"

@@ -278,7 +278,7 @@ h1, h2, p { margin: 0; }
 .slot-name {
   font-size: 14px; font-weight: 600; line-height: 1.2; padding-left: 2px;
   color: var(--ink-soft);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .slot.filled .slot-name { color: var(--ink); }
 .slot.filled .slot-frame { border-color: transparent; }
