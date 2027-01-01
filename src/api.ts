@@ -24,6 +24,9 @@ export type TcgCard = {
   setName: string | null;
 };
 
+/** `pending` cards weren't looked up yet: ask again. */
+export type PriceLookup = { prices: Record<string, PricedVariant[] | null>; pending: string[] };
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -46,6 +49,11 @@ export const api = {
   setPassword: (password: string) => request<{ user: User }>("/auth/password", post({ password })),
   logout: () => request("/auth/logout", { method: "POST" }),
   collection: () => request<{ cards: OwnedCard[] }>("/collection"),
+  share: () => request<{ token: string | null }>("/share"),
+  startSharing: () => request<{ token: string | null }>("/share", { method: "POST" }),
+  stopSharing: () => request<{ token: string | null }>("/share", { method: "DELETE" }),
+  shared: (token: string) => request<{ name: string | null; cards: OwnedCard[] }>(`/shared/${token}`),
+  sharedPrices: (token: string) => request<PriceLookup>(`/shared/${token}/prices`),
   cards: (dex: number) => request<TcgCard[]>(`/cards/${dex}`),
   addCard: (dexId: number, card: TcgCard, variant: string) =>
     request("/collection", post({ dexId, cardId: card.id, name: card.name, image: card.image, setName: card.setName, variant })),
@@ -54,7 +62,7 @@ export const api = {
   setCopies: (dexId: number, cardId: string, copies: Copies) =>
     request(`/collection/${dexId}/${encodeURIComponent(cardId)}/copies`, { method: "PUT", body: JSON.stringify({ copies }) }),
   prices: (ids: string[]) =>
-    request<{ prices: Record<string, PricedVariant[] | null>; pending: string[] }>("/prices", post({ ids })),
+    request<PriceLookup>("/prices", post({ ids })),
   feature: (dexId: number, cardId: string) =>
     request(`/collection/${dexId}/featured`, { method: "PUT", body: JSON.stringify({ cardId }) }),
 };

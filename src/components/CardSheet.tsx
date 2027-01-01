@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, cardImg, type Copies, type OwnedCard, type TcgCard } from "../api";
 import { countCopies, formatEur, resolveCopies, worth, type Prices } from "../prices";
-import { pad, type Species } from "../species";
+import type { Species } from "../species";
+import Sheet from "./Sheet";
 
 type Props = {
   species: Species;
@@ -16,7 +17,6 @@ type Props = {
 const reveal = (el: HTMLElement | null) => el?.scrollIntoView({ block: "nearest" });
 
 export default function CardSheet({ species, owned, prices, loadPrices, onClose, onChange }: Props) {
-  const ref = useRef<HTMLDialogElement>(null);
   const [cards, setCards] = useState<TcgCard[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -25,12 +25,6 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
 
   const ownedById = useMemo(() => new Map(owned.map((c) => [c.cardId, c])), [owned]);
   const featured = owned.find((c) => c.featured)?.cardId;
-
-  useEffect(() => {
-    ref.current?.showModal();
-    document.documentElement.classList.add("locked");
-    return () => document.documentElement.classList.remove("locked");
-  }, []);
 
   useEffect(() => {
     let live = true;
@@ -119,153 +113,135 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
       : `${mineTotal.copies} ${mineTotal.copies === 1 ? "card" : "cards"} in your album${mineTotal.value > 0 ? `, worth ${formatEur(mineTotal.value)}` : ""}.`;
 
   return (
-    <dialog
-      ref={ref}
-      className="sheet"
-      aria-labelledby="sheet-title"
-      onClose={onClose}
-      onClick={(e) => e.target === ref.current && ref.current.close()}
-    >
-      <div className="sheet-body">
-        <header className="sheet-head">
-          <div>
-            <h2 id="sheet-title">
-              <span className="sheet-num">#{pad(species.dex)}</span> {species.name}
-            </h2>
-            <p className={owned.length ? "sheet-status have" : "sheet-status"}>{status}</p>
-          </div>
-          <button className="close" onClick={() => ref.current?.close()} aria-label="Close">
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-            </svg>
-          </button>
-        </header>
+    <Sheet species={species} status={status} have={owned.length > 0} onClose={onClose}>
+      {cards && cards.length > 8 && (
+        <label className="search search-small">
+          <span className="sr-only">Filter cards</span>
+          <input
+            type="search"
+            placeholder={`Filter ${cards.length} cards by set or name`}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </label>
+      )}
 
-        {cards && cards.length > 8 && (
-          <label className="search search-small">
-            <span className="sr-only">Filter cards</span>
-            <input
-              type="search"
-              placeholder={`Filter ${cards.length} cards by set or name`}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          </label>
-        )}
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
 
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
+      {!cards && !error && <p className="muted loading">Finding every {species.name} card…</p>}
+      {cards && cards.length === 0 && (
+        <p className="empty">No {species.name} cards have been printed in English yet.</p>
+      )}
 
-        {!cards && !error && <p className="muted loading">Finding every {species.name} card…</p>}
-        {cards && cards.length === 0 && (
-          <p className="empty">No {species.name} cards have been printed in English yet.</p>
-        )}
+      {cards && cards.length > 0 && (
+        <p className="price-note">
+          Prices are Cardmarket's 24-hour average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
+          converted to euros.
+        </p>
+      )}
 
-        {cards && cards.length > 0 && (
-          <p className="price-note">
-            Prices are Cardmarket's 24-hour average. 1st editions, and cards Cardmarket doesn't list, use TCGplayer
-            converted to euros.
-          </p>
-        )}
+      {cards && cards.length > 0 && shown.length === 0 && (
+        <p className="empty">No {species.name} card matches “{filter.trim()}”.</p>
+      )}
 
-        <ul className="card-grid">
-          {shown.map((card) => {
-            const ownedCard = ownedById.get(card.id);
-            const mine = Boolean(ownedCard);
-            const variants = prices.get(card.id);
-            const copies = ownedCard ? resolveCopies(ownedCard.copies, variants) : {};
-            const main = variants?.[0]?.eur;
-            return (
-              <li key={card.id} className={mine ? "tcg mine" : "tcg"}>
-                <button
-                  className="tcg-btn"
-                  onClick={() => choose(card)}
-                  disabled={busy === card.id}
-                  aria-label={`${mine ? "Add another copy of" : "Add"} ${card.name}, ${card.setName ?? "unknown set"} ${card.number}`}
-                >
-                  <img src={cardImg(card.image)} alt="" loading="lazy" decoding="async" />
-                  {mine && (
-                    <span className="tick" aria-hidden="true">
-                      <svg viewBox="0 0 24 24" width="16" height="16">
-                        <path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </span>
-                  )}
-                </button>
-                <div className="tcg-meta">
-                  <span className="tcg-set">{card.setName ?? "Unknown set"}</span>
-                  <span className="tcg-no">{card.number}</span>
-                </div>
-                {!mine && (
-                  <span className="tcg-price">
-                    {main != null ? formatEur(main) : variants === undefined ? "…" : "No price"}
+      <ul className="card-grid">
+        {shown.map((card) => {
+          const ownedCard = ownedById.get(card.id);
+          const mine = Boolean(ownedCard);
+          const variants = prices.get(card.id);
+          const copies = ownedCard ? resolveCopies(ownedCard.copies, variants) : {};
+          const main = variants?.[0]?.eur;
+          return (
+            <li key={card.id} className={mine ? "tcg mine" : "tcg"}>
+              <button
+                className="tcg-btn"
+                onClick={() => choose(card)}
+                disabled={busy === card.id}
+                aria-label={`${mine ? "Add another copy of" : "Add"} ${card.name}, ${card.setName ?? "unknown set"} ${card.number}`}
+              >
+                <img src={cardImg(card.image)} alt="" loading="lazy" decoding="async" />
+                {mine && (
+                  <span className="tick" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="16" height="16">
+                      <path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
                   </span>
                 )}
-                {mine && (
-                  <ul className="copies">
-                    {Object.entries(copies).map(([id, n]) => {
-                      const v = variants?.find((x) => x.id === id);
-                      const label = v?.label ?? "Card";
-                      return (
-                        <li key={id}>
-                          <span className="copies-label">
-                            {n > 1 && <b>{n}× </b>}
-                            {label}
-                          </span>
-                          <span className="tcg-price">
-                            {v?.eur != null ? formatEur(v.eur) : variants === undefined ? "…" : "No price"}
-                          </span>
-                          <button
-                            className="copies-remove"
-                            onClick={() => void changeCopies(card, { ...copies, [id]: n - 1 })}
-                            disabled={busy === card.id}
-                            aria-label={`Remove one ${label}`}
-                          >
-                            ×
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-                {picking === card.id ? (
-                  <div key={variants ? "ready" : "loading"} ref={reveal} className="versions" role="group" aria-label={`Which version of ${card.name}?`}>
-                    <span className="versions-title">Which version?</span>
-                    {!variants && <span className="muted">Loading versions…</span>}
-                    {variants?.map((v) => (
-                      <button key={v.id} onClick={() => void add(card, v.id)} disabled={busy === card.id}>
-                        <span>{v.label}</span>
-                        <b>{v.eur != null ? formatEur(v.eur) : "No price"}</b>
-                      </button>
-                    ))}
-                    <button className="versions-cancel" onClick={() => setPicking(null)}>
-                      Cancel
+              </button>
+              <div className="tcg-meta">
+                <span className="tcg-set">{card.setName ?? "Unknown set"}</span>
+                <span className="tcg-no">{card.number}</span>
+              </div>
+              {!mine && (
+                <span className="tcg-price">
+                  {main != null ? formatEur(main) : variants === undefined ? "…" : "No price"}
+                </span>
+              )}
+              {mine && (
+                <ul className="copies">
+                  {Object.entries(copies).map(([id, n]) => {
+                    const v = variants?.find((x) => x.id === id);
+                    const label = v?.label ?? "Card";
+                    return (
+                      <li key={id}>
+                        <span className="copies-label">
+                          {n > 1 && <b>{n}× </b>}
+                          {label}
+                        </span>
+                        <span className="tcg-price">
+                          {v?.eur != null ? formatEur(v.eur) : variants === undefined ? "…" : "No price"}
+                        </span>
+                        <button
+                          className="copies-remove"
+                          onClick={() => void changeCopies(card, { ...copies, [id]: n - 1 })}
+                          disabled={busy === card.id}
+                          aria-label={`Remove one ${label}`}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {picking === card.id ? (
+                <div key={variants ? "ready" : "loading"} ref={reveal} className="versions" role="group" aria-label={`Which version of ${card.name}?`}>
+                  <span className="versions-title">Which version?</span>
+                  {!variants && <span className="muted">Loading versions…</span>}
+                  {variants?.map((v) => (
+                    <button key={v.id} onClick={() => void add(card, v.id)} disabled={busy === card.id}>
+                      <span>{v.label}</span>
+                      <b>{v.eur != null ? formatEur(v.eur) : "No price"}</b>
                     </button>
-                  </div>
-                ) : (
-                  mine && (
-                    <button className="feature" onClick={() => choose(card)} disabled={busy === card.id}>
-                      Add another
-                    </button>
-                  )
-                )}
-                {mine && owned.length > 1 && (
-                  <button
-                    className={featured === card.id ? "feature on" : "feature"}
-                    onClick={() => void makeSticker(card)}
-                    disabled={featured === card.id || busy === card.id}
-                  >
-                    {featured === card.id ? "Shown in album" : "Show in album"}
+                  ))}
+                  <button className="versions-cancel" onClick={() => setPicking(null)}>
+                    Cancel
                   </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    </dialog>
+                </div>
+              ) : (
+                mine && (
+                  <button className="feature" onClick={() => choose(card)} disabled={busy === card.id}>
+                    Add another
+                  </button>
+                )
+              )}
+              {mine && owned.length > 1 && (
+                <button
+                  className={featured === card.id ? "feature on" : "feature"}
+                  onClick={() => void makeSticker(card)}
+                  disabled={featured === card.id || busy === card.id}
+                >
+                  {featured === card.id ? "Shown in album" : "Show in album"}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Sheet>
   );
 }

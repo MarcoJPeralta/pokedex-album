@@ -316,28 +316,26 @@ app.post("/prices", async (c) => {
   return c.json(await getPrices(c.env.DB, ids, (url, ttl) => cachedJson(c, url, ttl)));
 });
 
-app.get("/collection", async (c) => {
-  const cards = c.env.DB.prepare(
+async function loadCollection(db: D1Database, userId: string) {
+  const cards = db.prepare(
     `SELECT dex_id AS dexId, card_id AS cardId, card_name AS name, image, set_name AS setName,
             featured, added_at AS addedAt
      FROM owned_cards WHERE user_id = ? ORDER BY dex_id, added_at`,
-  ).bind(c.var.user.id);
-  const copies = c.env.DB.prepare("SELECT card_id, variant, quantity FROM owned_copies WHERE user_id = ?").bind(
-    c.var.user.id,
-  );
-  const [cardRows, copyRows] = await c.env.DB.batch<Record<string, unknown>>([cards, copies]);
+  ).bind(userId);
+  const copies = db.prepare("SELECT card_id, variant, quantity FROM owned_copies WHERE user_id = ?").bind(userId);
+  const [cardRows, copyRows] = await db.batch<Record<string, unknown>>([cards, copies]);
   const byCard = new Map<string, Record<string, number>>();
   for (const r of copyRows.results as { card_id: string; variant: string; quantity: number }[]) {
     byCard.set(r.card_id, { ...byCard.get(r.card_id), [r.variant]: r.quantity });
   }
-  return c.json({
-    cards: cardRows.results.map((r) => ({
-      ...r,
-      featured: Boolean(r.featured),
-      copies: byCard.get(r.cardId as string) ?? { "": 1 },
-    })),
-  });
-});
+  return cardRows.results.map((r) => ({
+    ...r,
+    featured: Boolean(r.featured),
+    copies: byCard.get(r.cardId as string) ?? { "": 1 },
+  }));
+}
+
+app.get("/collection", async (c) => c.json({ cards: await loadCollection(c.env.DB, c.var.user.id) }));
 
 app.post("/collection", async (c) => {
   const b = await c.req
@@ -445,6 +443,54 @@ app.put("/collection/:dex/featured", async (c) => {
     db.prepare("UPDATE owned_cards SET featured = 1 WHERE user_id = ? AND dex_id = ? AND card_id = ?").bind(uid, dex, b.cardId),
   ]);
   return c.json({ ok: true });
+});
+
+/* ------------------------------------------------------------ sharing -- */
+
+app.use("/share", requireUser);
+
+app.get("/share", async (c) => {
+  const row = await c.env.DB.prepare("SELECT token FROM shares WHERE user_id = ?").bind(c.var.user.id).first<{ token: string }>();
+  return c.json({ token: row?.token ?? null });
+});
+
+app.post("/share", async (c) => {
+  // Keeps the link that already exists, if any.
+  await c.env.DB.prepare("INSERT OR IGNORE INTO shares (user_id, token, created_at) VALUES (?, ?, ?)")
+    .bind(c.var.user.id, randomToken(16), Date.now())
+    .run();
+  const row = await c.env.DB.prepare("SELECT token FROM shares WHERE user_id = ?").bind(c.var.user.id).first<{ token: string }>();
+  return c.json({ token: row!.token });
+});
+
+app.delete("/share", async (c) => {
+  await c.env.DB.prepare("DELETE FROM shares WHERE user_id = ?").bind(c.var.user.id).run();
+  return c.json({ token: null });
+});
+
+// Public, read-only: whoever has the link sees the album, never the owner's email.
+const sharedOwner = (c: Ctx) =>
+  c.env.DB.prepare("SELECT u.id, u.name FROM shares s JOIN users u ON u.id = s.user_id WHERE s.token = ?")
+    .bind(c.req.param("token") ?? "")
+    .first<{ id: string; name: string | null }>();
+const NOT_SHARED = "This album isn't shared anymore, or the link is incomplete.";
+
+app.get("/shared/:token", async (c) => {
+  const owner = await sharedOwner(c);
+  if (!owner) return c.json({ error: NOT_SHARED }, 404);
+  c.header("cache-control", "no-store");
+  return c.json({ name: owner.name, cards: await loadCollection(c.env.DB, owner.id) });
+});
+
+// Only prices of cards in that album, so the link can't be used to look up anything else.
+app.get("/shared/:token/prices", async (c) => {
+  const owner = await sharedOwner(c);
+  if (!owner) return c.json({ error: NOT_SHARED }, 404);
+  const { results } = await c.env.DB.prepare("SELECT DISTINCT card_id AS id FROM owned_cards WHERE user_id = ?")
+    .bind(owner.id)
+    .all<{ id: string }>();
+  c.header("cache-control", "no-store");
+  return c.json(await getPrices(c.env.DB, results.map((r) => r.id), (url, ttl) => cachedJson(c, url, ttl)));
 });
 
 app.all("*", (c) => c.json({ error: "Not found" }, 404));

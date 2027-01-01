@@ -42,6 +42,12 @@ export const SCHEMA = [
     quantity INTEGER NOT NULL,
     PRIMARY KEY (user_id, card_id, variant)
   )`,
+  // View-only links to an album, at most one per user. Deleting the row turns the link off.
+  `CREATE TABLE IF NOT EXISTS shares (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+  )`,
   // Market prices shared by all users, see worker/prices.ts.
   `CREATE TABLE IF NOT EXISTS card_prices (
     card_id TEXT PRIMARY KEY,

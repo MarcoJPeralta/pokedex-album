@@ -10,6 +10,9 @@ const OAUTH_ERRORS: Record<string, string> = {
   google_unavailable: "Google sign-in isn't set up yet. Use email and password.",
 };
 
+// Albums shared by someone else: /shared/<token>. Works without an account.
+const sharedToken = /^\/shared\/([\w-]+)\/?$/.exec(location.pathname)?.[1];
+
 // Reset links look like /#reset=<token>. The part after # never reaches server logs.
 const resetToken = () => /^#reset=([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 
@@ -17,6 +20,10 @@ const resetToken = () => /^#reset=([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 const wantsPassword = () => location.hash === "#set-password";
 
 export default function App() {
+  return sharedToken ? <Album shared={sharedToken} /> : <OwnAlbum />;
+}
+
+function OwnAlbum() {
   const [reset, setReset] = useState(resetToken);
   const [setting, setSetting] = useState(wantsPassword);
   const [user, setUser] = useState<User | null | undefined>(undefined);

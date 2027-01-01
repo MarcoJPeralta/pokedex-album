@@ -4,10 +4,20 @@ import { formatEur, worth, type Prices } from "../prices";
 import { FORMS, FORMS_PAGE, REGIONS, SLOTS, SPECIES, matchSpecies, pad, type Species } from "../species";
 import Slot from "./Slot";
 import CardSheet from "./CardSheet";
+import ShareDialog from "./ShareDialog";
+import ViewSheet from "./ViewSheet";
 
 type Filter = "all" | "have" | "need";
 
-export default function Album({ user, onLogout, onSetPassword }: { user: User; onLogout: () => void; onSetPassword: () => void }) {
+type Props =
+  | { user: User; onLogout: () => void; onSetPassword: () => void; shared?: undefined }
+  /** Someone else's album, opened from a link: nothing can be changed. */
+  | { shared: string; user?: undefined };
+
+export default function Album(props: Props) {
+  const { shared } = props;
+  const [owner, setOwner] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [owned, setOwned] = useState<Map<number, OwnedCard[]>>(new Map());
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -23,7 +33,14 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
 
   const refresh = useCallback(async () => {
     try {
-      const { cards } = await api.collection();
+      let cards: OwnedCard[];
+      if (shared) {
+        const album = await api.shared(shared);
+        cards = album.cards;
+        setOwner(album.name);
+      } else {
+        cards = (await api.collection()).cards;
+      }
       const m = new Map<number, OwnedCard[]>();
       for (const c of cards) m.set(c.dexId, [...(m.get(c.dexId) ?? []), c]);
       setOwned(m);
@@ -33,7 +50,7 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [shared]);
 
   useEffect(() => {
     void refresh();
@@ -44,16 +61,16 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
     let todo = ids.filter((id) => !pricesRef.current.has(id));
     try {
       while (todo.length && live()) {
-        const r = await api.prices(todo.slice(0, 500));
+        const r = shared ? await api.sharedPrices(shared) : await api.prices(todo.slice(0, 500));
         pricesRef.current = new Map([...pricesRef.current, ...Object.entries(r.prices)]);
         setPrices(pricesRef.current);
-        todo = [...r.pending, ...todo.slice(500)];
+        todo = shared ? r.pending : [...r.pending, ...todo.slice(500)];
       }
       setPriceError(false);
     } catch {
       setPriceError(true);
     }
-  }, []);
+  }, [shared]);
 
   const allOwned = useMemo(() => [...owned.values()].flat(), [owned]);
   const collection = useMemo(() => worth(allOwned, prices), [allOwned, prices]);
@@ -96,7 +113,25 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
   const regionHave = page.filter(has).length;
 
   const searchMatches = searching ? SLOTS.filter(matchSpecies(query)) : [];
+  const whose = shared ? "this" : "your";
   const exact = searchMatches.length === 1 ? searchMatches[0] : null;
+
+  // An empty album behind the message would look like the real one.
+  if (shared && loadError) {
+    return (
+      <main className="page">
+        <p className="form-error" role="alert">
+          {loadError}{" "}
+          <button className="link" onClick={() => void refresh()}>
+            Try again
+          </button>
+        </p>
+        <a className="link" href="/">
+          Go to Pokédex Album
+        </a>
+      </main>
+    );
+  }
 
   return (
     <div className="album">
@@ -104,7 +139,7 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
         <div className="binding-inner">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true" />
-            <span className="brand-name">Pokédex Album</span>
+            <span className="brand-name">{shared && owner ? `${owner}'s album` : "Pokédex Album"}</span>
           </div>
           <div className="tally" aria-label={`${collected} of ${total} Pokémon collected`}>
             <span className="tally-num">{collected}</span>
@@ -113,21 +148,28 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
               <span style={{ width: `${(collected / total) * 100}%` }} />
             </span>
           </div>
+          {props.user ? (
           <details className="account">
-            <summary aria-label="Account">{(user.name ?? user.email).slice(0, 1).toUpperCase()}</summary>
+            <summary aria-label="Account">{(props.user.name ?? props.user.email).slice(0, 1).toUpperCase()}</summary>
             <div className="account-menu">
-              <p>{user.name ?? user.email}</p>
-              {user.name && <p className="muted">{user.email}</p>}
-              {user.hasPassword === false && (
-                <button className="btn btn-ghost" onClick={onSetPassword}>
+              <p>{props.user.name ?? props.user.email}</p>
+              {props.user.name && <p className="muted">{props.user.email}</p>}
+              <button className="btn btn-ghost" onClick={() => setSharing(true)}>
+                Share my album
+              </button>
+              {props.user.hasPassword === false && (
+                <button className="btn btn-ghost" onClick={props.onSetPassword}>
                   Set a password
                 </button>
               )}
-              <button className="btn btn-ghost" onClick={onLogout}>
+              <button className="btn btn-ghost" onClick={props.onLogout}>
                 Log out
               </button>
             </div>
           </details>
+          ) : (
+            <span className="view-only">View only</span>
+          )}
         </div>
       </header>
 
@@ -210,14 +252,14 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
               <h2>
                 #{pad(exact.dex)} {exact.name}{" "}
                 <span className={has(exact) ? "verdict have" : "verdict need"}>
-                  {has(exact) ? "In your album" : "Not yet"}
+                  {has(exact) ? `In ${whose} album` : "Not yet"}
                 </span>
               </h2>
             ) : (
               <h2>
                 {searchMatches.length === 0
                   ? `No Pokémon matches “${query.trim()}”`
-                  : `${searchMatches.length} matches, ${searchMatches.filter(has).length} in your album`}
+                  : `${searchMatches.length} matches, ${searchMatches.filter(has).length} in ${whose} album`}
               </h2>
             )}
           </div>
@@ -247,7 +289,7 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
         {loaded && visible.length === 0 && !searching && (
           <p className="empty">
             {filter === "have"
-              ? `Nothing stuck from ${region.name} yet. Tap any slot to add a card.`
+              ? `Nothing stuck from ${region.name} yet.${shared ? "" : " Tap any slot to add a card."}`
               : `Every ${region.name} slot is filled.`}
           </p>
         )}
@@ -265,7 +307,11 @@ export default function Album({ user, onLogout, onSetPassword }: { user: User; o
         </ol>
       </main>
 
-      {open && (
+      {sharing && <ShareDialog onClose={() => setSharing(false)} />}
+      {open && shared && (
+        <ViewSheet species={open} owned={owned.get(open.id) ?? []} prices={prices} onClose={() => setOpen(null)} />
+      )}
+      {open && !shared && (
         <CardSheet
           species={open}
           owned={owned.get(open.id) ?? []}
