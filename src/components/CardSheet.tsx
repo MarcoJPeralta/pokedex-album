@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, cardImg, type Copies, type OwnedCard, type TcgCard } from "../api";
+import { api, cardImg, type Copies, type OwnedCard, type TcgCard, type Wish } from "../api";
 import { countCopies, formatEur, resolveCopies, worth, type Prices } from "../prices";
 import type { Species } from "../species";
+import BuyLink from "./BuyLink";
 import Sheet from "./Sheet";
+import WishButton from "./WishButton";
 
 type Props = {
   species: Species;
   owned: OwnedCard[];
   prices: Prices;
+  wanted: Set<string>;
+  onWish: (wish: Wish) => Promise<void>;
   loadPrices: (ids: string[], live?: () => boolean) => Promise<void>;
   onClose: () => void;
   onChange: (stuckNew: boolean) => Promise<void>;
@@ -16,7 +20,7 @@ type Props = {
 // The version list opens under the card, which may be below the fold.
 const reveal = (el: HTMLElement | null) => el?.scrollIntoView({ block: "nearest" });
 
-export default function CardSheet({ species, owned, prices, loadPrices, onClose, onChange }: Props) {
+export default function CardSheet({ species, owned, prices, wanted, onWish, loadPrices, onClose, onChange }: Props) {
   const [cards, setCards] = useState<TcgCard[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -91,6 +95,16 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
       setError((e as Error).message);
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function toggleWish(card: TcgCard) {
+    setError(null);
+    try {
+      const { id: cardId, name, image, setName, number } = card;
+      await onWish({ cardId, slotId: species.id, name, image, setName, number });
+    } catch (e) {
+      setError((e as Error).message);
     }
   }
 
@@ -177,9 +191,13 @@ export default function CardSheet({ species, owned, prices, loadPrices, onClose,
                 <span className="tcg-no">{card.number}</span>
               </div>
               {!mine && (
-                <span className="tcg-price">
-                  {main != null ? formatEur(main) : variants === undefined ? "…" : "No price"}
-                </span>
+                <div className="want">
+                  <span className="tcg-price">
+                    {main != null ? formatEur(main) : variants === undefined ? "…" : "No price"}
+                  </span>
+                  <WishButton name={card.name} wanted={wanted.has(card.id)} onToggle={() => void toggleWish(card)} />
+                  <BuyLink name={card.name} variant={variants?.[0]} />
+                </div>
               )}
               {mine && (
                 <ul className="copies">

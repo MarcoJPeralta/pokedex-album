@@ -7,10 +7,14 @@ const FRESH_MS = 864e5;
 // The Workers free plan allows 50 subrequests per request; leave room for D1 and the exchange rate.
 const FETCHES_PER_REQUEST = 25;
 
-export type PricedVariant = { id: string; label: string; eur: number | null };
+/** cm and tcg are the version's product ids on Cardmarket and TCGplayer, for links to buy it. */
+export type PricedVariant = { id: string; label: string; eur: number | null; cm?: number; tcg?: number };
 
 type Cardmarket = { idProduct?: number } & Record<string, number | string | null | undefined>;
-type Tcgplayer = Record<string, { marketPrice?: number | null; midPrice?: number | null } | string | undefined>;
+type Tcgplayer = Record<
+  string,
+  { productId?: number; marketPrice?: number | null; midPrice?: number | null } | string | undefined
+>;
 type Pricing = { cardmarket?: Cardmarket | null; tcgplayer?: Tcgplayer | null };
 type RawVariant = {
   type: string;
@@ -18,6 +22,7 @@ type RawVariant = {
   size?: string;
   foil?: string;
   stamp?: string[];
+  thirdParty?: { cardmarket?: number; tcgplayer?: number };
   pricing?: Pricing;
 };
 export type RawCard = { variants_detailed?: RawVariant[]; pricing?: Pricing };
@@ -88,7 +93,10 @@ export function priceVariants(card: RawCard, usdToEur: number | null): PricedVar
 
     const name = TYPE_LABEL[v.type] ?? humanize(v.type);
     const label = extras.length ? `${name} (${extras.map(humanize).join(", ")})` : name;
+    const listed = Object.values(tcg ?? {}).find((p) => typeof p === "object" && p?.productId);
     return {
+      cm: cm?.idProduct ?? v.thirdParty?.cardmarket,
+      tcg: v.thirdParty?.tcgplayer ?? (typeof listed === "object" ? listed.productId : undefined),
       id: nth > 1 ? `${key}.${nth}` : key,
       label: nth > 1 ? `${label} #${nth}` : label,
       eur: eur === null ? null : Math.round(eur * 100) / 100,

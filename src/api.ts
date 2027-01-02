@@ -3,7 +3,10 @@ export type User = { id: string; email: string; name: string | null; hasPassword
 /** Number of copies per version id; "" is a copy whose version was never chosen. */
 export type Copies = Record<string, number>;
 
-export type PricedVariant = { id: string; label: string; eur: number | null };
+/** cm and tcg are product ids on Cardmarket and TCGplayer. */
+export type PricedVariant = { id: string; label: string; eur: number | null; cm?: number; tcg?: number };
+
+export type Wish = { cardId: string; slotId: number; name: string; image: string; setName: string | null; number: string };
 
 export type OwnedCard = {
   dexId: number;
@@ -49,6 +52,10 @@ export const api = {
   setPassword: (password: string) => request<{ user: User }>("/auth/password", post({ password })),
   logout: () => request("/auth/logout", { method: "POST" }),
   collection: () => request<{ cards: OwnedCard[] }>("/collection"),
+  wishlist: () => request<{ wishes: Wish[] }>("/wishlist"),
+  addWish: ({ cardId, ...wish }: Wish) =>
+    request(`/wishlist/${encodeURIComponent(cardId)}`, { method: "PUT", body: JSON.stringify(wish) }),
+  removeWish: (cardId: string) => request(`/wishlist/${encodeURIComponent(cardId)}`, { method: "DELETE" }),
   share: () => request<{ token: string | null }>("/share"),
   startSharing: () => request<{ token: string | null }>("/share", { method: "POST" }),
   stopSharing: () => request<{ token: string | null }>("/share", { method: "DELETE" }),

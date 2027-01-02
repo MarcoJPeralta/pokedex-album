@@ -42,6 +42,18 @@ export const SCHEMA = [
     quantity INTEGER NOT NULL,
     PRIMARY KEY (user_id, card_id, variant)
   )`,
+  // Cards a user wants but doesn't have yet. slot_id is the album slot they belong to.
+  `CREATE TABLE IF NOT EXISTS wishlist (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    card_id TEXT NOT NULL,
+    slot_id INTEGER NOT NULL,
+    card_name TEXT NOT NULL,
+    image TEXT NOT NULL,
+    set_name TEXT,
+    number TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, card_id)
+  )`,
   // View-only links to an album, at most one per user. Deleting the row turns the link off.
   `CREATE TABLE IF NOT EXISTS shares (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

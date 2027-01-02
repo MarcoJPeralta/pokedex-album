@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type OwnedCard, type User } from "../api";
+import { api, type OwnedCard, type User, type Wish } from "../api";
 import { formatEur, worth, type Prices } from "../prices";
 import { FORMS, FORMS_PAGE, REGIONS, SLOTS, SPECIES, matchSpecies, pad, type Species } from "../species";
 import Slot from "./Slot";
 import CardSheet from "./CardSheet";
 import ShareDialog from "./ShareDialog";
 import ViewSheet from "./ViewSheet";
+import Wishlist from "./Wishlist";
 
-type Filter = "all" | "have" | "need";
+type Filter = "all" | "have" | "need" | "want";
+const FILTER_LABEL: Record<Filter, string> = { all: "All", have: "Have", need: "Missing", want: "Wishlist" };
+const slotById = new Map(SLOTS.map((s) => [s.id, s]));
 
 type Props =
   | { user: User; onLogout: () => void; onSetPassword: () => void; shared?: undefined }
@@ -18,6 +21,8 @@ export default function Album(props: Props) {
   const { shared } = props;
   const [owner, setOwner] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [wishes, setWishes] = useState<Wish[]>([]);
+  const [wishError, setWishError] = useState<string | null>(null);
   const [owned, setOwned] = useState<Map<number, OwnedCard[]>>(new Map());
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -39,7 +44,9 @@ export default function Album(props: Props) {
         cards = album.cards;
         setOwner(album.name);
       } else {
-        cards = (await api.collection()).cards;
+        const [mine, wanted] = await Promise.all([api.collection(), api.wishlist()]);
+        cards = mine.cards;
+        setWishes(wanted.wishes);
       }
       const m = new Map<number, OwnedCard[]>();
       for (const c of cards) m.set(c.dexId, [...(m.get(c.dexId) ?? []), c]);
@@ -77,11 +84,20 @@ export default function Album(props: Props) {
 
   useEffect(() => {
     let live = true;
-    void loadPrices([...new Set(allOwned.map((c) => c.cardId))], () => live);
+    void loadPrices([...new Set([...allOwned, ...wishes].map((c) => c.cardId))], () => live);
     return () => {
       live = false;
     };
-  }, [allOwned, loadPrices]);
+  }, [allOwned, wishes, loadPrices]);
+
+  const wanted = useMemo(() => new Set(wishes.map((w) => w.cardId)), [wishes]);
+  const toggleWish = async (wish: Wish) => {
+    if (wanted.has(wish.cardId)) await api.removeWish(wish.cardId);
+    else await api.addWish(wish);
+    setWishes((list) =>
+      wanted.has(wish.cardId) ? list.filter((w) => w.cardId !== wish.cardId) : [wish, ...list],
+    );
+  };
 
   // "/" focuses search on desktop.
   useEffect(() => {
@@ -105,6 +121,17 @@ export default function Album(props: Props) {
     if (filter === "need") return base.filter((s) => !owned.has(s.id));
     return base;
   }, [searching, query, page, filter, owned]);
+
+  const wishing = filter === "want";
+  const shownWishes = useMemo(() => {
+    if (!searching) return wishes;
+    const match = matchSpecies(query);
+    const text = query.trim().toLowerCase();
+    return wishes.filter(
+      (w) => match(slotById.get(w.slotId)!) || `${w.name} ${w.setName ?? ""}`.toLowerCase().includes(text),
+    );
+  }, [wishes, searching, query]);
+  const wishCost = shownWishes.reduce((sum, w) => sum + (prices.get(w.cardId)?.[0]?.eur ?? 0), 0);
 
   const total = SPECIES.length;
   // The Pokédex count is about the originals; regional forms are counted on their own page.
@@ -193,7 +220,7 @@ export default function Album(props: Props) {
             />
           </label>
           <div className="filter" role="radiogroup" aria-label="Show">
-            {(["all", "have", "need"] as Filter[]).map((f) => (
+            {((shared ? ["all", "have", "need"] : ["all", "have", "need", "want"]) as Filter[]).map((f) => (
               <button
                 key={f}
                 role="radio"
@@ -201,12 +228,12 @@ export default function Album(props: Props) {
                 className={filter === f ? "on" : ""}
                 onClick={() => setFilter(f)}
               >
-                {f === "all" ? "All" : f === "have" ? "Have" : "Missing"}
+                {FILTER_LABEL[f]}
               </button>
             ))}
           </div>
         </div>
-        {!searching && (
+        {!searching && !wishing && (
           <nav className="regions" aria-label="Album pages">
             {REGIONS.map((r) => (
               <button
@@ -246,7 +273,15 @@ export default function Album(props: Props) {
           </section>
         )}
 
-        {searching ? (
+        {wishing ? (
+          <div className="page-head" aria-live="polite">
+            <h2>Wishlist</h2>
+            <p>
+              {shownWishes.length} {shownWishes.length === 1 ? "card" : "cards"}
+              {wishCost > 0 && <span className="page-count">{formatEur(wishCost)} to get them all</span>}
+            </p>
+          </div>
+        ) : searching ? (
           <div className="page-head" aria-live="polite">
             {exact ? (
               <h2>
@@ -286,7 +321,31 @@ export default function Album(props: Props) {
           </p>
         )}
 
-        {loaded && visible.length === 0 && !searching && (
+        {wishError && (
+          <p className="form-error" role="alert">
+            {wishError}
+          </p>
+        )}
+        {wishing && loaded && shownWishes.length === 0 && (
+          <p className="empty">
+            {wishes.length === 0
+              ? "Nothing here yet. Open a Pokémon and tap the heart on a card you want."
+              : `No card on your wishlist matches “${query.trim()}”.`}
+          </p>
+        )}
+        {wishing && (
+          <Wishlist
+            wishes={shownWishes}
+            prices={prices}
+            onOpen={(w) => setOpen(slotById.get(w.slotId)!)}
+            onRemove={(w) => {
+              setWishError(null);
+              toggleWish(w).catch((e: Error) => setWishError(e.message));
+            }}
+          />
+        )}
+
+        {loaded && !wishing && visible.length === 0 && !searching && (
           <p className="empty">
             {filter === "have"
               ? `Nothing stuck from ${region.name} yet.${shared ? "" : " Tap any slot to add a card."}`
@@ -295,7 +354,7 @@ export default function Album(props: Props) {
         )}
 
         <ol className="grid">
-          {visible.map((s) => (
+          {!wishing && visible.map((s) => (
             <Slot
               key={s.id}
               species={s}
@@ -316,6 +375,8 @@ export default function Album(props: Props) {
           species={open}
           owned={owned.get(open.id) ?? []}
           prices={prices}
+          wanted={wanted}
+          onWish={toggleWish}
           loadPrices={loadPrices}
           onClose={() => setOpen(null)}
           onChange={async (stuckNew) => {

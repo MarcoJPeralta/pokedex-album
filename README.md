@@ -7,6 +7,7 @@ A Pokémon TCG sticker album. There is one slot per Pokémon (National Pokédex 
 - **Database:** Cloudflare D1. The schema is created automatically on first request (`worker/schema.ts`).
 - **Card data and images:** [TCGdex](https://tcgdex.dev). Physical cards only; TCG Pocket is excluded.
 - **Prices:** Cardmarket 24-hour average in euros, from TCGdex. 1st editions and cards Cardmarket doesn't list use TCGplayer prices, converted with the ECB rate from [Frankfurter](https://frankfurter.dev). Kept in D1 for 24 hours (`worker/prices.ts`). No API keys needed.
+- **Wishlist and buying:** the heart on a card adds it to the wishlist; "Buy" opens its Cardmarket page (TCGplayer if it's only listed there, or a Cardmarket search). Adding the card to the album takes it off the wishlist.
 - **Sharing:** "Share my album" in the account menu creates a secret, view-only link (`/shared/<token>`) that works without an account and can be turned off.
 - **Silhouettes:** PokeAPI sprites. Species names come from `src/data/species.json`, generated from PokeAPI's CSV data.
 

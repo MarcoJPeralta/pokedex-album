@@ -24,6 +24,7 @@ const slots = new Map(SLOTS.map((s) => [s.id, s]));
 const CARD_ID_RE = /^[\w.-]{1,64}$/;
 const VARIANT_RE = /^[\w.-]{0,80}$/;
 const MAX_COPIES = 999;
+const MAX_WISHES = 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const app = new Hono<AppEnv>().basePath("/api");
@@ -361,6 +362,8 @@ app.post("/collection", async (c) => {
     )
     .bind(uid, b.cardId, b.variant ?? "")
     .run();
+  // Got it, so it's no longer a wish.
+  await db.prepare("DELETE FROM wishlist WHERE user_id = ? AND card_id = ?").bind(uid, b.cardId).run();
   const hasFeatured = await db
     .prepare("SELECT 1 FROM owned_cards WHERE user_id = ? AND dex_id = ? AND featured = 1")
     .bind(uid, b.dexId)
@@ -442,6 +445,58 @@ app.put("/collection/:dex/featured", async (c) => {
     db.prepare("UPDATE owned_cards SET featured = 0 WHERE user_id = ? AND dex_id = ?").bind(uid, dex),
     db.prepare("UPDATE owned_cards SET featured = 1 WHERE user_id = ? AND dex_id = ? AND card_id = ?").bind(uid, dex, b.cardId),
   ]);
+  return c.json({ ok: true });
+});
+
+/* ----------------------------------------------------------- wishlist -- */
+
+app.use("/wishlist", requireUser);
+app.use("/wishlist/*", requireUser);
+
+app.get("/wishlist", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT card_id AS cardId, slot_id AS slotId, card_name AS name, image, set_name AS setName, number
+     FROM wishlist WHERE user_id = ? ORDER BY added_at DESC`,
+  )
+    .bind(c.var.user.id)
+    .all();
+  return c.json({ wishes: results });
+});
+
+app.put("/wishlist/:cardId", async (c) => {
+  const cardId = c.req.param("cardId");
+  const b = await c.req
+    .json<{ slotId: number; name: string; image: string; setName?: string | null; number: string }>()
+    .catch(() => null);
+  if (
+    !b || !CARD_ID_RE.test(cardId) || !slots.has(b.slotId) ||
+    typeof b.name !== "string" || typeof b.number !== "string" ||
+    typeof b.image !== "string" || !b.image.startsWith("https://assets.tcgdex.net/")
+  ) {
+    return c.json({ error: "That card could not be added." }, 400);
+  }
+  const { meta } = await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO wishlist (user_id, card_id, slot_id, card_name, image, set_name, number, added_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM wishlist WHERE user_id = ?1) < ?9`,
+  )
+    .bind(
+      c.var.user.id, cardId, b.slotId, b.name.slice(0, 80), b.image,
+      typeof b.setName === "string" ? b.setName.slice(0, 80) : null, b.number.slice(0, 20), Date.now(), MAX_WISHES,
+    )
+    .run();
+  if (!meta.changes) {
+    const there = await c.env.DB.prepare("SELECT 1 FROM wishlist WHERE user_id = ? AND card_id = ?")
+      .bind(c.var.user.id, cardId)
+      .first();
+    if (!there) return c.json({ error: `A wishlist holds up to ${MAX_WISHES} cards.` }, 409);
+  }
+  return c.json({ ok: true });
+});
+
+app.delete("/wishlist/:cardId", async (c) => {
+  await c.env.DB.prepare("DELETE FROM wishlist WHERE user_id = ? AND card_id = ?")
+    .bind(c.var.user.id, c.req.param("cardId"))
+    .run();
   return c.json({ ok: true });
 });
 
